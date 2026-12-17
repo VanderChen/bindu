@@ -1,6 +1,6 @@
 # 多人 / 多 Agent 协作规范
 
-目标是让任何工程师或 AI agent 都能在不破坏实验证据、不泄露凭据、不修改上游平台的前提下协作。开始改动前先读[顶层规格](../../Agent沙箱资源消费模式评测系统_TDD开发规格说明书.md)、[需求追踪表](../../sandbox-bench/TRACEBILITY.md)和本文件。
+目标是让任何工程师或 AI agent 都能在不破坏实验证据、不泄露凭据、不修改上游平台的前提下协作。开始改动前先读[顶层规格](../../Agent沙箱资源消费模式评测系统_TDD开发规格说明书.md)、[需求追踪表](../../sandbox-bench/TRACEBILITY.md)和本文件。具体扩展实现步骤见[开发与扩展指南](../development/extending.md)，测试分层与运行方法见[测试用例指南](../development/testing.md)。
 
 ## 工作区与责任边界
 

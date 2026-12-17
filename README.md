@@ -1,95 +1,73 @@
 # bindu
 
-bindu 是基于 Kuasar Sandbox 的 Agent 沙箱资源消费模式评测仓库：用固定工作负载和可复现实验矩阵，测量虚拟中央处理器（vCPU）规格、活动密度、邻居干扰及非统一内存访问（NUMA）布局对任务时延的影响。
+bindu 是基于 **Kuasar Sandbox** 的 Agent 沙箱资源消费模式评测系统：用固定工作量负载（WL-MIX v2）和可复现的实验矩阵，测量 **vCPU 规格、同机活动密度、箱内共驻压力、跨沙箱邻居争抢、绑核隔离与 NUMA 布局** 对沙箱任务时延（TEL/TTI/AE2EL）的影响，并输出可追溯的统计报告与资源归因图表。
 
-## 当前能力：M4 v2 正式实验与 M5 跨沙箱争抢
+- **评测系统本体**：[`sandbox-bench/`](sandbox-bench/)（Go 1.22 控制面 + Guest Agent + Python E2B Bridge）
+- **站点与实验配置**：[`deploy/ks-site/`](deploy/ks-site/)（部署运维、实验 YAML、L1–L3 校准）
+- **正式报告归档**：[`reports/`](reports/)（根目录独立报告库，按批次存放 `summary.md`、CSV 与 SVG）
+- **顶层需求规格**：[Agent沙箱资源消费模式评测系统_TDD开发规格说明书.md](Agent沙箱资源消费模式评测系统_TDD开发规格说明书.md)
 
-M4 的三个资源实验定位分别为：EXP-CORE 测核数柔性，EXP-DENSITY 测同机对称密度争抢，EXP-NEIGHBOR 测**单沙箱资源柔性（箱内共驻压力）**。EXP-NEIGHBOR 的干扰进程运行在受害者沙箱内部，不是跨 VM 邻居实验；以下历史数据、代码标识和报告数字保持不变。
+## 1. 核心组件与功能
 
-以下数据来自 [2026-12-09-v2 正式报告](sandbox-bench/reports/2026-12-09-v2/summary.md)。TEL（工具调用时延：从调用发起到结果可供后续阶段使用）的 P50/P95 分别表示第 50/95 百分位数；成功率分母包含基础设施失败。三个已执行实验的成功率均为 **1.000**，达到 `success_rate_min: 0.99` 门禁。
+bindu 采用控制面与平台解耦的分层架构：Go 控制器只调用通用 `SandboxPlatform` SPI，Kuasar 特有逻辑收敛在适配器与长驻 Bridge 中，不直接操作 Cloud Hypervisor 或 `sandbox-ctl` 私有接口。
 
-| 实验 | 已验证矩阵与样本拆分 | 正式任务 | 成功率 | TEL P50 / P95 | 状态 |
-|---|---|---:|---:|---:|---|
-| EXP-CORE | 3 个 vCPU 点（1/2/4）× 5 independent runs = 15 cells；每 cell 10 任务，每核数 50 任务 | 150/150 | 1.000 | 65.7 s / 73.7 s | 已完成 M4 v2 |
-| EXP-DENSITY | 3 个密度点 D=1/2/4 × 5 independent runs = 15 cells；每 cell 的每个 worker 执行 10 任务，故各点分别为 50/100/200 任务 | 350/350 | 1.000 | 104.9 s / 120.4 s | 已完成 M4 v2；`D_SLO=2` |
-| EXP-NEIGHBOR | 19 个 profile×level 组合 × 5 independent runs = 95 cells；每 cell 4 任务，95/95 cells 全覆盖 | 380/380 | 1.000 | 85.0 s / 91.3 s | 已完成 M4 v2；单沙箱资源柔性，采用完整干净的 attempt1 |
-| EXP-NUMA | local/remote/spread 需要多 NUMA 节点及运行时放置证据 | — | — | — | 当前验证机为单 NUMA，存在硬件缺口；按规格不伪造数据或图 |
-
-正式负载为 WL-MIX v2，依次执行 CPU 串行、内存、元数据 I/O、数据 I/O、持久化五个固定工作量阶段。不同实验的 `tasks_per_cell` 和密度 worker 数不同，不能套用一个统一的“每 cell 任务数”。
-
-### M5：EXP-XNEIGHBOR 跨沙箱非对称邻居争抢
-
-M5 在同一宿主机先创建 k 个独立邻居沙箱并确认 L2 压力已运行，再创建 1 个受害者沙箱执行 WL-MIX v2。正式配置 [`exp-xneighbor-formal.yaml`](deploy/ks-site/exp-xneighbor-formal.yaml) 使用 2c/2048m、`neighbor_counts=[0,1,2,3]`、CPU/内存带宽/fsync 三种压力、5 runs、每 cell 3 任务；count=0 基线不乘 profile，共 **50 cells / 150 任务**，目标约 3 小时。配置列表也可加入 count=4 以测试 10 vCPU 超配，但当前正式矩阵不执行该点。
-
-报告以所有 count=0 有效受害者样本为共同基线，输出 `degradation_ratio = P50 / baseline_P50`，以及 `harm_pct.p50_pct = (P50-baseline_P50)/baseline_P50×100%` 和同口径的 P95 伤害百分比。完整执行语义和复跑命令见[实验指南](docs/usage/experiments.md#m5-exp-xneighbor跨沙箱非对称邻居争抢)。
-
-## 仓库结构
-
-```text
-bindu/
-├── README.md                         # 项目入口与最小冒烟路径
-├── Agent沙箱资源消费模式评测系统_TDD开发规格说明书.md
-│                                     # 顶层需求、有效性与验收规格
-├── docs/
-│   ├── design/architecture.md        # 组件、指标、矩阵和有效性
-│   ├── deploy/ks-site.md             # 站点部署、恢复和探针
-│   └── usage/
-│       ├── experiments.md            # YAML、CLI、重试合并与产物
-│       └── contributing.md           # 多人/多 agent 协作约束
-├── sandbox-bench/                    # 评测系统本体（Go 1.22）
-│   ├── cmd/sandbox-bench/            # CLI 与 Guest Agent 入口
-│   ├── internal/                     # controller、platform、workload、report 等
-│   ├── bridge/kuasar_e2b/            # Python E2B SDK Bridge（UDS、协议与测试）
-│   ├── tests/                        # fixtures 与真实环境 E2E 测试
-│   ├── reports/                      # 入库的精简历史报告；见 reports/README.md
-│   ├── runs/                         # 本地原始 run，gitignored，可复跑再生
-│   └── .sandbox-bench/               # 本地适配器路由/幂等缓存，gitignored
-└── deploy/ks-site/                   # ks-site 配置、实验 YAML、L1-L3 校准文件
-    ├── exp-*-formal.yaml
-    ├── exp-core-smoke-m4.yaml
-    ├── calibration.json
-    └── node-conductor/               # 站点 API、资源池和构建配置
+```mermaid
+flowchart LR
+    subgraph Host["宿主机：评测控制面"]
+        CLI["sandbox-bench CLI<br/>validate / run / analyze / report"]
+        CR["controller / runner<br/>矩阵展开、预热、编排、清理"]
+        PA["kuasar platform adapter<br/>SandboxPlatform SPI"]
+        BR["kuasar-e2b bridge<br/>Python 长驻进程（UDS JSON-RPC）"]
+        RPT["analyze / report<br/>离线统计、CSV 与 SVG"]
+        CLI --> CR --> PA
+        PA -->|"0600 UDS /tmp/sandbox-bench-e2b.sock"| BR
+        CR --> RPT
+    end
+    subgraph Site["Docker 容器：ks-site"]
+        API["E2B API :3000"]
+        NC["node-conductor<br/>runner / builder pools"]
+        VM["沙箱实例与 VMM"]
+        GA["Guest Agent<br/>WL-MIX v2 + 邻居守护进程"]
+        API --> NC --> VM --> GA
+    end
+    BR -->|"上游 e2b==2.25.1 SDK → 127.0.0.1:23000"| API
+    GA -->|"单调时钟 TEL、阶段指标、交付物摘要"| CR
 ```
 
-### 上游目录出处
+| 组件 | 位置 | 核心功能 |
+|---|---|---|
+| **CLI 入口** | `sandbox-bench/cmd/sandbox-bench/` | 提供 `capabilities`、`validate`、`calibrate`、`run`、`analyze`、`report`、`clean` 和 Guest 侧 `agent` 子命令。 |
+| **配置与准入** | `sandbox-bench/internal/config/` | 严格解析实验 YAML、展开默认值，校验模板精确绑定、平台 release/SDK、NUMA/存储能力与校准文件。 |
+| **实验编排器** | `sandbox-bench/internal/controller/` | 展开实验矩阵与随机序，执行实验级/任务级预热，管理受害者与邻居生命周期、超时、失败保留和逆序清理。 |
+| **平台 SPI 与适配器** | `sandbox-bench/internal/platform/` | 定义 13 方法 `SandboxPlatform` 接口与统一 Conformance 契约；提供内存 `fake` 和 `kuasar` 适配器。 |
+| **E2B 桥接进程** | `sandbox-bench/bridge/kuasar_e2b/` | 长驻 Python 进程，通过 UDS JSON-RPC 2.0（`v1alpha1`）桥接未修改的上游 E2B SDK；按 Domain 池化客户端、粘滞路由、幂等建箱、脱敏错误。 |
+| **Guest Agent 与负载** | `sandbox-bench/internal/guest/`、`internal/workload/` | 在沙箱内用单调时钟执行 WL-MIX v2 五阶段固定工作量，计算 TEL 与阶段耗时，校验交付物质量。 |
+| **邻居压力与校准** | `sandbox-bench/internal/neighbor/`、`internal/calibrate/` | 提供 CPU、内存容量/带宽、元数据 IO、数据 IO、持久化（fsync）压力器及常驻守护进程；支持 L0–L3 档位校准。 |
+| **统计与报告引擎** | `sandbox-bench/internal/analyze/`、`internal/report/` | 纯离线读取 run 产物，计算 P50/P95、bootstrap 置信区间、SLO Goodput、有效密度与邻居伤害百分比，生成 CSV/JSON/SVG。 |
+| **站点部署与归因脚本** | `deploy/ks-site/` | `ks-site` 部署恢复、实验 YAML、绑核观察器（`m7_pin_watcher.py`）与 M8 宿主机无侵入归因采样器（`m8_resource_sampler.py`）。 |
 
-以下 11 个组件目录都是 `https://github.com/kuasar-sandbox/<目录名>.git` 的独立 clone，有自己的 Git 元数据，已由顶层 `.gitignore` 排除，**不属于本仓库交付，也不得为本项目修改**。`.github/` 同样是独立 clone 的组织社区文件，不在交付范围内。
+> **上游目录边界**：仓库根目录下的 `accelerator/`、`cloud-hypervisor/`、`connector/`、`erofs-utils/`、`go-erofs/`、`guest-runtime/`、`kuasar-sandbox/`、`linux/`、`orchestrator/`、`rocksdb/`、`sandboxer/` 是 11 个独立的 `kuasar-sandbox/*` 上游 clone（另有 `.github/`），已被顶层 `.gitignore` 排除，**不属于本仓库交付，必须保持零改动**。详见[系统设计](docs/design/architecture.md)。
 
-| 本地目录 | 出处/用途 |
-|---|---|
-| `kuasar-sandbox/` | `kuasar-sandbox/kuasar-sandbox`，平台聚合发布与部署文档 |
-| `sandboxer/` | `kuasar-sandbox/sandboxer`，沙箱运行时 |
-| `orchestrator/` | `kuasar-sandbox/orchestrator`，编排组件 |
-| `connector/` | `kuasar-sandbox/connector`，网络连接组件 |
-| `accelerator/` | `kuasar-sandbox/accelerator`，加速组件 |
-| `guest-runtime/` | `kuasar-sandbox/guest-runtime`，Guest 运行时 |
-| `cloud-hypervisor/` | `kuasar-sandbox/cloud-hypervisor`，虚拟机监视器相关源码 |
-| `linux/` | `kuasar-sandbox/linux`，内核源码 |
-| `erofs-utils/` | `kuasar-sandbox/erofs-utils`，EROFS 工具 |
-| `go-erofs/` | `kuasar-sandbox/go-erofs`，EROFS Go 库 |
-| `rocksdb/` | `kuasar-sandbox/rocksdb`，存储依赖 |
+## 2. 如何使用
 
-本仓库只通过 SandboxPlatform SPI（Service Provider Interface，服务提供者接口）和公开 E2B API 与平台交互；不得绕过适配器直接操作 Cloud Hypervisor、`sandbox-ctl` 或平台私有状态。
+### 2.1 环境前置条件
 
-## 快速开始：最小真实链路冒烟
+1. **工具链**：Go 1.22+、Python 3.12（或兼容的 Python 3）、Docker、`curl`。
+2. **站点与 Bridge**：按 [ks-site 部署运维指南](docs/deploy/ks-site.md)启动 `ks-site` 容器、本地 registry（`127.0.0.1:5000`）、`sb-bench-{1c1024m,1c2048m,2c2048m,4c2048m}` 模板和 kuasar-e2b bridge（UDS `/tmp/sandbox-bench-e2b.sock`）。
+3. **本地凭据**：配置 `deploy/ks-site/credentials.env`、`deploy/ks-site/e2b_api_key`、`deploy/ks-site/bridge.json`（只需存在且可读，**不要打印或提交内容**）。
 
-目标配置是 [`deploy/ks-site/exp-core-smoke-m4.yaml`](deploy/ks-site/exp-core-smoke-m4.yaml)：3 个 vCPU cells、1 个 independent run、每 cell 2 个正式任务，另有任务级预热。它只验证真实链路，**不产生正式性能结论**；该文件当前仍显式使用 `execution.mode: formal`，字段语义见[实验指南](docs/usage/experiments.md#execution-执行语义)。
+### 2.2 最小真实链路冒烟
 
-前置条件：
-
-1. 按 [ks-site 部署运维指南](docs/deploy/ks-site.md)启动 `ks-site`、本地 registry、四个模板和 kuasar-e2b bridge；Bridge 的 Unix Domain Socket（UDS，Unix 域套接字）为 `/tmp/sandbox-bench-e2b.sock`。
-2. 本机已安装 Go 1.22.2 或兼容的 Go 1.22 工具链、Python 3、Docker、`curl`。
-3. `deploy/ks-site/credentials.env`、`deploy/ks-site/e2b_api_key`、`deploy/ks-site/bridge.json` 已在本地配置。它们只需存在且可读，不要打印、复制或提交其内容。
-4. 从仓库根目录执行以下命令。站点 YAML 含有原验证机的绝对路径，下面用临时副本替换为当前仓库路径，不修改入库配置。
+以下命令使用 [`deploy/ks-site/exp-core-smoke-m4.yaml`](deploy/ks-site/exp-core-smoke-m4.yaml)（3 个 vCPU 点 × 1 轮 × 每格 2 任务）验证真实链路，**不产生正式性能结论**：
 
 ```bash
 export BINDU_ROOT="$PWD"
-test -d "$BINDU_ROOT/sandbox-bench"
+test -S /tmp/sandbox-bench-e2b.sock
 test -r "$BINDU_ROOT/deploy/ks-site/credentials.env"
 test -r "$BINDU_ROOT/deploy/ks-site/e2b_api_key"
 test -r "$BINDU_ROOT/deploy/ks-site/bridge.json"
-test -S /tmp/sandbox-bench-e2b.sock
 
+# 站点 YAML 含原验证机绝对路径，用临时副本替换为当前仓库路径，不改入库配置。
 python3 - <<'PY'
 import os
 from pathlib import Path
@@ -97,7 +75,6 @@ root = Path(os.environ["BINDU_ROOT"])
 source = root / "deploy/ks-site/exp-core-smoke-m4.yaml"
 target = Path("/tmp/exp-core-smoke-m4.yaml")
 target.write_text(source.read_text().replace("/home/qi/projects/bindu", str(root)))
-print(target)
 PY
 
 cd "$BINDU_ROOT/sandbox-bench"
@@ -114,39 +91,114 @@ RUN_DIR="runs/exp-core-smoke-m4-$(date +%Y%m%d-%H%M%S)"
 /tmp/sandbox-bench report --run "$RUN_DIR" --output "$RUN_DIR/report"
 ```
 
-成功时 `run` 返回码为 0，并输出 `run_dir=... tasks=6 ...`。若有任务失败，返回码为 1，但部分结果仍会保存；不要删除失败现场。离线重建报告可重复执行最后一条 `report` 命令，不会重新运行沙箱任务。
+成功时 `run` 返回码为 0，并输出 `run_dir=... tasks=6 ...`。若返回码为 1，部分结果仍会保存，**不要删除失败现场**。
 
-普通单元/契约测试不需要 root、KVM 或真实站点：
+### 2.3 常用 CLI 速查
+
+| 命令 | 用途 |
+|---|---|
+| `sandbox-bench capabilities --provider kuasar_sandbox` | 只读查询平台能力与版本 |
+| `sandbox-bench validate --experiment <yaml>` | 校验配置、矩阵、模板与校准准入，不创建沙箱 |
+| `sandbox-bench calibrate --experiment <yaml> --output <json>` | 在真实 Provider 上标定 L1–L3 压力档位（需维护窗口） |
+| `sandbox-bench run --experiment <yaml> --types EXP-CORE,EXP-DENSITY --run-dir <dir>` | 执行实验矩阵；`--types` 支持 `EXP-CORE`、`EXP-DENSITY`、`EXP-NEIGHBOR`、`EXP-XNEIGHBOR` |
+| `sandbox-bench analyze --run <dir>` | 离线统计 `task_results.jsonl`，写 `analysis.json` |
+| `sandbox-bench report --run <dir> --output <dir>` | 离线生成摘要、CSV/JSON 与 SVG；省略 `--output` 时写 `<run>/report` |
+| `sandbox-bench clean --run <dir>` | 清理 run 下本地临时目录，保留原始结果 |
+
+正式 M4/M5 配置、全字段说明、重试—合并方法论见[实验使用指南](docs/usage/experiments.md)。
+
+## 3. 开发与扩展
+
+开发前请阅读 [开发与扩展指南](docs/development/extending.md) 和 [协作规范](docs/usage/contributing.md)。核心扩展点：
+
+- **接入新平台**：实现 `internal/platform/spi.go` 的 `SandboxPlatform` 接口，如实声明 `Capabilities`，接入 CLI Provider 分支并跑通统一 Conformance Suite。
+- **新增/升级工作负载**：在 `internal/workload/` 定义新版本与固定工作量阶段，保持 Guest 单调时钟 TEL 与质量校验；改动后需重建 Guest 模板。
+- **新增邻居压力画像**：在 `internal/neighbor/` 实现压力器，接入 `guest/agent.go` 与常驻守护进程，并在 `internal/calibrate/` 增加校准探针。
+- **新增实验类型**：按 `config`（矩阵与校验）→ `controller`（cell 展开与编排）→ `report`（过滤与基线）→ `TRACEBILITY.md` 顺序扩展。
+- **新增统计与图表**：在 `internal/analyze/` 与 `internal/report/` 添加纯函数统计和过滤绘图，缺数据不插值、不填零。
+
+所有行为变更遵循 **TDD**：先在 `sandbox-bench/TRACEBILITY.md` 登记需求与测试 ID，先写失败测试，再写最小实现。
+
+## 4. 测试用例
+
+普通单元/契约测试不需要 root、KVM 或真实站点。测试分层、各模块 173 个 Go 测试函数说明、fixtures 与 E2E 运行方式详见 [测试用例指南](docs/development/testing.md)。
 
 ```bash
-cd "$BINDU_ROOT/sandbox-bench"
-go test ./...
+# Go 单元/契约测试（不触发真实沙箱）
+cd sandbox-bench
+go test -count=1 ./...
+go test -count=1 -race -cover ./...
 
+# Python Bridge 契约测试与静态检查
 cd bridge/kuasar_e2b
 python3 -m venv /tmp/sandbox-bench-bridge-venv
 /tmp/sandbox-bench-bridge-venv/bin/pip install -r requirements.txt
 PYTHONPATH=src /tmp/sandbox-bench-bridge-venv/bin/python -m pytest tests
 ```
 
-## 文档索引
+真实环境 E2E 位于 `sandbox-bench/tests/e2e/`（带 `//go:build e2e` 标签），通过 `tests/e2e/run.sh` 运行，需先备好真实站点与实验 YAML。
 
-- [系统设计](docs/design/architecture.md)：调用链、测量管线、TEL/TTI/AE2EL 等口径、有效性和矩阵模型。
-- [ks-site 部署运维](docs/deploy/ks-site.md)：容器与 registry、Bridge、模板重建、重启后固定恢复流程、API 探针。
-- [实验使用指南](docs/usage/experiments.md)：YAML 全字段、CLI 契约、正式实验、重试合并和产物。
-- [协作规范](docs/usage/contributing.md)：TDD、凭据、上游零改动、失败保护和 AI agent 注意事项。
-- [历史报告索引](sandbox-bench/reports/README.md)：正式批次数字、文件清单、偏差和归档规范。
-- [需求追踪表](sandbox-bench/TRACEBILITY.md)：需求 ID → 测试 ID → 实现模块。
-- [Bridge 协议](sandbox-bench/bridge/kuasar_e2b/PROTOCOL.md)：UDS JSON-RPC、路由、幂等和超时。
+## 5. 实验现状与报告归档
 
-## 已验证平台与可再生产物
+### 5.1 核心结论速览
 
-- 平台：`kuasar_sandbox` `release-v0.2.2`，上游 `e2b==2.25.1`，经 kuasar-e2b bridge 连接。
-- 站点入口：宿主机 `http://127.0.0.1:23000`，映射到 `ks-site` 容器内 E2B API `:3000`。
-- 模板：`sb-bench-{1c1024m,1c2048m,2c2048m,4c2048m}`；模板资源必须与实验绑定精确匹配。
-- 本地 registry：宿主机 `127.0.0.1:5000`，容器经 `172.17.0.1:5000` 访问。
-- 验证宿主机：11th Gen Intel Core i7-1165G7，4C8T、单 NUMA；资源池 5 vCPU / 7 GiB。
-- `sandbox-bench/runs/` 保存原始 JSONL、manifest 和离线报告，`.sandbox-bench/` 保存本地路由/幂等状态；二者均不入库，可通过实验配置重新生成。`sandbox-bench/reports/` 只归档审查后的摘要、逐任务 CSV 和 SVG 图。
+正式负载为 WL-MIX v2（`cpu_serial → memory → metadata_io → data_io → persistence`），SLO 90 s，成功率门禁 `success_rate_min: 0.99`。最新完整报告见 [`reports/2026-12-11-v4.1/summary.md`](reports/2026-12-11-v4.1/summary.md)：
 
-## 安全说明
+| 实验 | 定位 | 正式任务 / 成功率 | 核心结论 |
+|---|---|---|---|
+| **M4 EXP-CORE** | 单沙箱核数柔性 | 150/150（1.000） | 1/2/4 vCPU 的 TEL 中位数几乎相同（65–66 s），瓶颈不在单核算力 |
+| **M4 EXP-DENSITY** | 同机对称密度争抢 | 350/350（1.000） | D=1/2/4 时 TEL 中位 65.2 s → 78.8 s → 109.5 s（+68%），`D_SLO=2` |
+| **M4 EXP-NEIGHBOR** | 单沙箱资源柔性（箱内共驻） | 380/380（1.000） | 箱内注入超额 CPU/内存/IO 压力，受害者 TEL 波动 <1 s；**不可外推跨沙箱** |
+| **M5/M6 EXP-XNEIGHBOR** | 跨沙箱非对称邻居争抢 | M5 v2 150/150；M6 稳态 48/51 有效 | v2 因一次性 CLI 退出导致邻居未保活（已勘误）；修复保活后 CPU 2 邻居 P50 +111.8%、fsync 5 邻居 +42.4% |
+| **M7/M7b EXP-XNEIGHBOR（绑核）** | SMT 感知绑核隔离 | 81/81 有效 | 受害者独占物理核 0/1 后，CPU 2 邻居伤害从 +111.8% 降至 **+30.4%**（SLO 6/6）；内存带宽与 fsync 仍需独立限流 |
+| **M8 阶段与资源归因** | 分阶段 PMU / PSI / 缺页归因 | 随 v4.1 归档 | 量化 CPU、内存带宽、IO 与系统开销在各阶段的占比 |
+| **EXP-NUMA** | local/remote/spread | — | 当前验证机为单 NUMA，按规格保留硬件缺口，不伪造数据或图 |
 
-凭据三件套 `deploy/ks-site/credentials.env`、`deploy/ks-site/e2b_api_key`、`deploy/ks-site/bridge.json` **需本地配置、永不入库**。文档和终端操作不得展示其具体值；不要把密钥写入实验 YAML、运行日志、manifest、报告或提交信息。Bridge socket 权限为 `0600`，所有外部调用必须有超时，实验结束后必须清理沙箱。
+> 历史报告 [`2026-12-09-v2`](reports/2026-12-09-v2/summary.md) 与 [`2026-12-11-v2`](reports/2026-12-11-v2/summary.md) 保留原始数字与偏差记录；阅读 M5 早期结论时请以 v3 及之后的勘误为准。
+
+### 5.2 报告与产物目录约定
+
+| 目录 | 是否入库 | 用途 |
+|---|---|---|
+| **`reports/<YYYY-MM-DD-标签>/`** | **是** | **所有审查后的正式报告统一放在仓库根目录 `reports/`**：`summary.md`、逐任务 CSV、SVG/JSON 与偏差说明；保持轻量、只读、不覆盖历史批次。 |
+| `sandbox-bench/runs/<run>/` | 否（gitignored） | 原始 `task_results.jsonl`、`metric_samples.jsonl`、manifest、resolved config 与离线报告，是审计与再分析的事实源。 |
+| `sandbox-bench/.sandbox-bench/` | 否（gitignored） | 本地适配器路由与幂等缓存，新 run 前按规程清理。 |
+
+归档规范与全部批次索引见 [reports/README.md](reports/README.md)。
+
+## 6. 仓库结构与文档索引
+
+```text
+bindu/
+├── README.md                         # 项目入口：组件、使用、扩展、测试与报告索引
+├── Agent沙箱资源消费模式评测系统_TDD开发规格说明书.md
+├── reports/                          # 独立报告库（所有入库正式报告按批次归档于此）
+├── docs/
+│   ├── design/architecture.md        # 组件链路、测量口径、有效性与矩阵模型
+│   ├── usage/
+│   │   ├── experiments.md            # YAML 全字段、CLI、正式实验与重试合并
+│   │   └── contributing.md           # 多人/多 agent 协作、TDD 与安全红线
+│   ├── development/
+│   │   ├── extending.md              # 开发与扩展指南（平台/负载/压力/实验/图表）
+│   │   └── testing.md                # 测试用例指南（UT/CT/E2E/fixtures/追踪）
+│   └── deploy/ks-site.md             # 站点部署、模板重建、重启恢复与探针
+├── sandbox-bench/                    # 评测系统本体（Go 1.22 + Python Bridge）
+│   ├── cmd/sandbox-bench/            # CLI 与 Guest Agent 入口
+│   ├── internal/                     # config/controller/platform/workload/report 等
+│   ├── bridge/kuasar_e2b/            # Python E2B SDK Bridge（含 PROTOCOL.md）
+│   ├── tests/                        # E2E 测试与 fixtures
+│   └── TRACEBILITY.md                # 需求 ID → 测试 ID → 实现模块
+└── deploy/ks-site/                   # ks-site 配置、实验 YAML、校准与归因脚本
+```
+
+- [系统设计](docs/design/architecture.md)：调用链、TEL/TTI/AE2EL 口径、有效性与实验矩阵。
+- [实验使用指南](docs/usage/experiments.md)：YAML 字段、CLI 契约、正式实验与重试合并。
+- [开发与扩展指南](docs/development/extending.md)：五大扩展点实现步骤与自检清单。
+- [测试用例指南](docs/development/testing.md)：测试分层、模块用例、fixtures 与 E2E。
+- [协作规范](docs/usage/contributing.md)：TDD、凭据保护、上游零改动与失败现场保护。
+- [ks-site 部署运维](docs/deploy/ks-site.md)：容器、Bridge、模板重建与固定恢复流程。
+- [Bridge 协议](sandbox-bench/bridge/kuasar_e2b/PROTOCOL.md)：UDS JSON-RPC、路由、幂等与超时。
+
+## 7. 安全红线
+
+凭据三件套 `deploy/ks-site/credentials.env`、`deploy/ks-site/e2b_api_key`、`deploy/ks-site/bridge.json` **需本地配置、永不入库**。文档、日志、manifest、报告和提交信息中均不得出现密钥值；Bridge socket 权限为 `0600`，所有外部调用必须有超时，实验结束后必须清理沙箱。

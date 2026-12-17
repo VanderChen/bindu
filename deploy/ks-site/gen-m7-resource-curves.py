@@ -2,7 +2,7 @@
 """从 M7 / M7b CSV 生成绑核下各资源维度扰邻数量 vs 性能劣化双面板图"""
 import csv, statistics, os
 
-OUT = '/home/qi/projects/bindu/sandbox-bench/reports/2026-12-11-v4.1'
+OUT = '/home/qi/projects/bindu/reports/2026-12-11-v4.1'
 
 def load_m7():
     g = {}

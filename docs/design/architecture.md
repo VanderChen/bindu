@@ -124,4 +124,4 @@ M5 正式矩阵为 count=0 的 1×5=5 cells，加上 count=1/2/3 × 3 profiles �
 
 核心图的输入有过滤契约：core 只用 D=1、无邻居 Victim；density 只用 Measured Worker，Neighbor 不计 Goodput；neighbor 劣化以同 independent run 块内 idle 为基线；xneighbor 按 count/profile 汇总有效 Victim，并以相同负载、vCPU、NUMA、存储范围内所有 count=0 样本为共同基线，输出 P50 比值及 P50/P95 伤害百分比；NUMA 只用 `numa_mode_actual=local` 且达到 `guest_memory_verified` 的基线。单 NUMA 或证据不足时保留缺口，不用 `platform_default` 冒充 local/remote/spread。
 
-完整使用与重试合并流程见[实验使用指南](../usage/experiments.md)，部署恢复见 [ks-site 运维指南](../deploy/ks-site.md)。
+完整使用与重试合并流程见[实验使用指南](../usage/experiments.md)，部署恢复见 [ks-site 运维指南](../deploy/ks-site.md)，二次开发与新能力接入见[开发与扩展指南](../development/extending.md)。正式报告统一归档至仓库根目录 [`reports/`](../../reports/README.md)。

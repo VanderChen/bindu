@@ -274,4 +274,4 @@ PY
 )
 ```
 
-只有状态 201、能解析公共 sandbox ID 且 DELETE 清理成功才算探针完成。201 仍不等于 Guest Probe 成功；真实实验还会验证 TTI、实际资源和 Guest Agent。恢复后的下一步是运行 [README 最小冒烟](../../README.md#快速开始最小真实链路冒烟)。
+只有状态 201、能解析公共 sandbox ID 且 DELETE 清理成功才算探针完成。201 仍不等于 Guest Probe 成功；真实实验还会验证 TTI、实际资源和 Guest Agent。恢复后的下一步是运行 [README 最小冒烟](../../README.md#22-最小真实链路冒烟)。

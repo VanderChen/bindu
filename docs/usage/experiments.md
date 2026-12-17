@@ -12,7 +12,7 @@
 6. 执行 `run`，保留成功或失败的完整目录；然后离线执行 `analyze`/`report`。
 7. 正式报告前核对 cell 覆盖、任务数、`validity.json`、成功率和 SLO，不只查看进程是否退出。
 
-README 提供可直接复制的[最小冒烟命令](../../README.md#快速开始最小真实链路冒烟)。
+README 提供可直接复制的[最小冒烟命令](../../README.md#22-最小真实链路冒烟)。
 
 ## 实验 YAML 全字段
 
@@ -327,8 +327,8 @@ attempt0 的 360 个正常 task_id 与 attempt1 重合；5 个失败 cell 在 at
 | `sandbox-bench/runs/<run>/` | 否，gitignored | 原始 `task_results.jsonl`、`metric_samples.jsonl`、manifest、Inventory、resolved config、capabilities、validity、events 和离线报告；是审计与再分析事实源。 |
 | `sandbox-bench/runs/<run>/warmup-run-NN/` | 否 | 实验级预热的同构产物，`warmup_run=true`，不进入正式统计。 |
 | `sandbox-bench/.sandbox-bench/` | 否，gitignored | 本地 adapter CreateIntent/Handle 路由和幂等状态；新 run 前按规程清理。 |
-| `sandbox-bench/reports/<批次>/` | 是 | 审查后的 `summary.md`、逐任务 CSV、SVG 图和偏差说明；保持轻量可评审。 |
+| `reports/<批次>/` | 是 | 仓库根目录独立报告库：审查后的 `summary.md`、逐任务 CSV、SVG 图和偏差说明；保持轻量可评审。 |
 
 `runs/` 和 `.sandbox-bench/` 是可再生产物，但“可再生”不等于可以随便删除唯一失败现场。归档报告后仍需按团队数据保留策略保存原始 run；新克隆仓库没有 runs/ 时，只能通过复跑生成，不能从报告 CSV 反推完整 manifest、事件或指标。
 
-历史批次和文件命名见[报告索引](../../sandbox-bench/reports/README.md)。
+历史批次和文件命名见[报告索引](../../reports/README.md)。

@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze_m8_attribution import load_run, aggregate, PHASES
 
-OUT_DIR = "/home/qi/projects/bindu/sandbox-bench/reports/2026-12-11-v4.1"
+OUT_DIR = "/home/qi/projects/bindu/reports/2026-12-11-v4.1"
 
 CELL_META = [
     ("cpu_n0", "基线（0 扰邻）", "受害者绑核 0/1，核 2/3 空闲"),
