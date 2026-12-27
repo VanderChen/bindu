@@ -65,6 +65,11 @@ func TestProviderConformance(t *testing.T) {
 			if err = workload.VerifyMixV2(task, metrics, mix.CacheState); err != nil {
 				t.Fatal(err)
 			}
+			artifact, err := p.Execute(ctx, h, platform.ExecRequest{Command: []string{"cat", "/tmp/sandbox-bench-agent/conformance-mix/artifacts/result.json"}, Timeout: 10 * time.Second})
+			if err != nil || artifact.ExitCode != 0 || artifact.Truncated || domain.ArtifactDigest([]byte(artifact.Stdout)) != task.ArtifactHash {
+				t.Fatalf("artifact readback mismatch: %v", err)
+			}
+			t.Log("artifact_verified=true")
 			evidence, _ := json.Marshal(map[string]any{"task": task, "metrics": metrics})
 			t.Logf("wl_mix=%s", evidence)
 			cell.NeighborProfile = "cpu"
