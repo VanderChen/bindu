@@ -138,6 +138,7 @@ func (a *Agent) Handle(ctx context.Context, req Request) (Response, error) {
 		response.NeighborState = "stopped"
 		if managed != nil {
 			response.NeighborState = managed.state
+			response.Metrics = managed.metrics()
 		}
 		a.mu.Unlock()
 		return response, nil

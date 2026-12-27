@@ -11,6 +11,14 @@ const (
 )
 
 type TaskResult struct {
+	ClosedLoop        bool      `json:"closed_loop,omitempty"`
+	Attempted         bool      `json:"attempted,omitempty"`
+	DensityVerified   bool      `json:"density_verified,omitempty"`
+	FailureStage      string    `json:"failure_stage,omitempty"`
+	ClientLatencyMS   float64   `json:"client_latency_ms,omitempty"`
+	StartOffsetMS     float64   `json:"start_offset_ms,omitempty"`
+	EndOffsetMS       float64   `json:"end_offset_ms,omitempty"`
+	WindowMS          float64   `json:"window_ms,omitempty"`
 	RunID             string    `json:"run_id"`
 	IndependentRun    int       `json:"independent_run"`
 	CellID            string    `json:"cell_id"`
@@ -131,6 +139,15 @@ type RunManifest struct {
 }
 
 type SandboxManifestEntry struct {
+	RequestID         string   `json:"request_id,omitempty"`
+	CellID            string   `json:"cell_id,omitempty"`
+	NodeID            string   `json:"node_id,omitempty"`
+	VMMPIDs           []int    `json:"vmm_pids,omitempty"`
+	CgroupPath        string   `json:"cgroup_path,omitempty"`
+	TTIMS             float64  `json:"tti_ms,omitempty"`
+	Ready             bool     `json:"ready,omitempty"`
+	Cleaned           bool     `json:"cleaned,omitempty"`
+	FailureStage      string   `json:"failure_stage,omitempty"`
 	SandboxID         string   `json:"sandbox_id"`
 	ExecutionID       string   `json:"execution_id"`
 	VCPUCount         int      `json:"vcpu_count"`

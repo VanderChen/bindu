@@ -80,6 +80,14 @@ func (g *SPIGuest) StartNeighborWithState(ctx context.Context, handle platform.S
 	return response.NeighborID, response.NeighborState, response.Metrics, err
 }
 
+func (g *SPIGuest) NeighborStatus(ctx context.Context, h platform.SandboxHandle, id string) (string, []domain.MetricSample, error) {
+	resp, err := g.call(ctx, h, guest.Request{Operation: guest.OperationNeighborStatus, NeighborID: id})
+	if err == nil && resp.NeighborID != id {
+		return "", nil, errors.New("neighbor identity mismatch")
+	}
+	return resp.NeighborState, resp.Metrics, err
+}
+
 func (g *SPIGuest) StopNeighbor(ctx context.Context, handle platform.SandboxHandle, id string) error {
 	_, err := g.call(ctx, handle, guest.Request{Operation: guest.OperationStopNeighbor, IdempotencyKey: "stop-" + id, NeighborID: id})
 	return err

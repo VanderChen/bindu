@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"sandbox-bench/internal/domain"
@@ -21,11 +22,10 @@ func TestM4WarmupRunIsHomogeneousTraceableAndExcluded(t *testing.T) {
 	cfg.Execution.TasksPerCell = 2
 	cfg.Execution.WarmupTasks = 0
 	cfg.Execution.WarmupRuns = 1
-	calls := 0
+	var calls atomic.Int64
 	guest := &scriptedGuest{run: func(_ context.Context, _ platform.SandboxHandle, _ Cell, taskID string) domain.TaskResult {
-		calls++
 		latency := 10.0
-		if calls <= 2 {
+		if calls.Add(1) <= 2 {
 			latency = 10000
 		}
 		return domain.TaskResult{TaskID: taskID, Success: true, QualityPass: true, SLOPass: true, Valid: true, AE2ELMS: latency, TELMS: latency - 2}

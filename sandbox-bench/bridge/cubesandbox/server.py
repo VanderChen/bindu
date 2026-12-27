@@ -1,6 +1,7 @@
 """Private Unix RPC bridge between Bindu and the synchronous E2B SDK."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -43,6 +44,8 @@ def run(box, argv, timeout):
     if (not isinstance(argv, list) or not argv or
             not all(isinstance(arg, str) and "\0" not in arg for arg in argv)):
         raise BridgeError("admission_denied", "invalid command argv")
+    if argv[0] == "sandbox-bench-agent":
+        argv = ["/usr/local/bin/sandbox-bench-agent", *argv[1:]]
     start = time.monotonic()
     try:
         result = box.commands.run(shlex.join(argv), timeout=timeout, request_timeout=timeout)
@@ -74,6 +77,8 @@ class Bridge:
         self.e, self.b = config["e2b"], config["cubesandbox"]
         self.state = state
         self.state.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.lockfile = (self.state / ".lock").open("a")
+        fcntl.flock(self.lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if node_id() != self.b["node_id"]:
             raise ValueError("unexpected local node")
         endpoint = self.e["api_endpoint"]
@@ -101,6 +106,12 @@ class Bridge:
         self.sessions = {}
         self.keys = {}
         self.deleted = set()
+        self.uncertain = set()
+        for intent in self.state.glob("*.json"):
+            if re.fullmatch(r"[0-9a-f]{64}", intent.stem):
+                self.uncertain.add(intent.stem)
+        if self.uncertain:
+            self.reconcile()
 
     def get(self, sid, timeout):
         result = self.api.get("/sandboxes/" + sid, timeout=timeout)
@@ -143,23 +154,48 @@ class Bridge:
             with self.guard:
                 self.keys[key] = sid
                 self.sessions[sid] = Session(box, key)
-            return {"sandbox_id": sid}
+            return {"sandbox_id": sid, "new": True}
         except Exception:
+            with self.guard:
+                self.uncertain.add(tag)
             if box is not None:
                 box.kill(request_timeout=15)
-            else:
-                self.reconcile(tag)
+            self.reconcile()
             raise
 
-    def reconcile(self, tag):
-        # Only kill a resource owned by this exact intent, never re-run a command.
+    def reconcile(self):
+        # Re-check ambiguous creates on shutdown and on restart. Never delete
+        # a resource solely matched by name, or re-execute the original call.
+        with self.guard:
+            tags = self.uncertain.copy()
+        if not tags:
+            return
         rows = self.api.get("/sandboxes", timeout=10).raise_for_status().json()
         for row in rows:
             sid = row.get("sandboxID", "")
-            if ((row.get("metadata") or {}).get("bindu_request") == tag
+            if ((row.get("metadata") or {}).get("bindu_request") in tags
                     and row.get("templateID") == self.b["template_id"]
                     and re.fullmatch(r"[A-Za-z0-9_-]+", sid)):
-                self.api.delete("/sandboxes/" + sid, timeout=15).raise_for_status()
+                result = self.api.delete("/sandboxes/" + sid, timeout=15)
+                if result.status_code != 404:
+                    result.raise_for_status()
+
+    def kill(self, session, sid, timeout):
+        # Caller owns the per-session lock. Wait for control-plane removal.
+        until = time.monotonic() + timeout
+        session.box.kill(request_timeout=timeout)
+        while True:
+            left = until - time.monotonic()
+            if left <= 0:
+                raise BridgeError("cleanup_failed", "sandbox still visible")
+            if self.get(sid, left) is None:
+                break
+            time.sleep(0.1)
+        with self.guard:
+            self.sessions.pop(sid, None)
+            self.keys.pop(session.key, None)
+            self.deleted.add(sid)
+        return {"deleted": True, "sandbox_id": sid}
 
     def inspect(self, session, sid, deadline):
         data = self.get(sid, parse_deadline(deadline))
@@ -196,14 +232,7 @@ class Bridge:
         with session.lock:
             timeout = parse_deadline(deadline)
             if method == "kill":
-                session.box.kill(request_timeout=timeout)
-                if self.get(sid, parse_deadline(deadline)) is not None:
-                    raise BridgeError("cleanup_failed", "sandbox still visible")
-                with self.guard:
-                    self.sessions.pop(sid, None)
-                    self.keys.pop(session.key, None)
-                    self.deleted.add(sid)
-                return {"deleted": True}
+                return self.kill(session, sid, timeout)
             if method == "connect_resume":
                 if not session.paused:
                     raise BridgeError("admission_denied", "not paused")
@@ -232,7 +261,14 @@ class Bridge:
                 session.box.kill(request_timeout=15)
             except Exception:
                 print("cleanup_failed", session.box.sandbox_id, flush=True)
+        if self.uncertain:
+            for delay in (0, 1, 3):
+                time.sleep(delay)
+                self.reconcile()
+        print(json.dumps({"active_sessions_at_shutdown": len(self.sessions),
+                          "deleted": len(self.deleted), "uncertain_creates": len(self.uncertain)}), flush=True)
         self.api.close()
+        self.lockfile.close()
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -255,9 +291,14 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             self.wfile.write(json.dumps(response).encode() + b"\n")
         except (BrokenPipeError, ConnectionResetError):
-            if "result" in response and msg["method"] == "create":
+            if response.get("result", {}).get("new") and msg["method"] == "create":
                 sid = response["result"]["sandbox_id"]
-                self.server.bridge.sessions[sid].box.kill(request_timeout=15)
+                bridge = self.server.bridge
+                with bridge.guard:
+                    session = bridge.sessions.get(sid)
+                if session:
+                    with session.lock:
+                        bridge.kill(session, sid, 15)
 
 
 class Server(socketserver.ThreadingUnixStreamServer):
@@ -271,7 +312,10 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     platform = yaml.safe_load(args.experiment.read_text())["sandbox_platform"]
-    config = platform["providers"][platform["default_provider"]]
+    providers = platform["providers"]
+    default = platform.get("default_provider") or (
+        next(iter(providers)) if len(providers) == 1 else "kuasar")
+    config = providers[default]
     if config["type"] != "cubesandbox" or not config["enabled"]:
         raise SystemExit("enabled cubesandbox provider required")
     sock = Path(config["e2b"]["bridge_uds"])

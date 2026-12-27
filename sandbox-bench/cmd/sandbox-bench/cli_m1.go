@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"sandbox-bench/internal/calibrate"
@@ -61,7 +63,7 @@ func runExperimentCommand(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	experiment := flags.String("experiment", "", "experiment YAML")
 	runDir := flags.String("run-dir", "", "output directory")
-	types := flags.String("types", "EXP-CORE", "comma-separated EXP-CORE,EXP-DENSITY,EXP-NEIGHBOR,EXP-XNEIGHBOR")
+	types := flags.String("types", "", "comma-separated EXP-CORE,EXP-DENSITY,EXP-NEIGHBOR,EXP-XNEIGHBOR")
 	state := flags.String("state", "", "persistent adapter route directory")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -71,7 +73,14 @@ func runExperimentCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	ctx := context.Background()
+	if *types == "" {
+		*types = strings.Join(cfg.ExperimentTypes, ",")
+		if *types == "" {
+			*types = "EXP-CORE"
+		}
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	provider, err := experimentProvider(ctx, cfg, *state)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -99,7 +108,11 @@ func readTaskResults(runDir string) ([]domain.TaskResult, error) {
 		return nil, err
 	}
 	defer file.Close()
-	return domain.ReadJSONL[domain.TaskResult](file)
+	results, err := domain.ReadJSONL[domain.TaskResult](file)
+	if err != nil {
+		return nil, err
+	}
+	return results, controller.VerifyPlan(runDir, results)
 }
 
 func analyzeCommand(args []string, stdout, stderr io.Writer) int {
@@ -192,7 +205,7 @@ func calibrateCommand(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	guestClient := &controller.SPIGuest{Provider: provider, Timeout: time.Duration(cfg.Execution.TimeoutSeconds) * time.Second}
-	prober := &platformCalibrationProber{provider: provider, guest: guestClient, cfg: cfg}
+	prober := &platformCalibrationProber{provider: provider, guest: guestClient, cfg: cfg, batch: time.Now().UnixNano()}
 	key := calibrationKey(cfg, providerConfig)
 	file, err := calibrate.New(prober).Run(ctx, calibrate.Request{Key: key, Levels: levels, Kinds: kinds})
 	if err != nil {
@@ -210,6 +223,16 @@ func calibrateCommand(args []string, stdout, stderr io.Writer) int {
 func calibrationKey(cfg *config.Experiment, provider config.ProviderConfig) calibrate.CalibrationKey {
 	cpuData, _ := os.ReadFile("/proc/cpuinfo")
 	kernel, _ := os.ReadFile("/proc/sys/kernel/osrelease")
+	if b := provider.CubeSandbox; b != nil {
+		// The bridge verifies its local machine, release and template binding on Open.
+		return calibrate.CalibrationKey{
+			HostFingerprint: provider.Type + "|" + b.NodeID, Kernel: strings.TrimSpace(string(kernel)),
+			PlatformRelease: provider.AggregateRelease, GuestAgentVersion: cfg.Guest.AgentVersion,
+			GuestImage: fmt.Sprintf("%s|%s|%dm|%dMi|platform_default", b.TemplateID, b.AgentSHA256, b.CPUMilli, b.MemoryMiB),
+			Filesystem: "template", Storage: cfg.Storage.Mode + "|" + cfg.HostObservation.StorageRoot,
+			ProfileVersion: "v1", WorkloadVersion: string(cfg.Workload.Version), Cgroup: "v2", FrequencyPolicy: "unverified",
+		}
+	}
 	return calibrate.CalibrationKey{HostFingerprint: fmt.Sprintf("%s|%s|%d", runtime.GOARCH, domain.ArtifactDigest(stableCPUInfo(cpuData)), runtime.GOMAXPROCS(0)), Kernel: strings.TrimSpace(string(kernel)), PlatformRelease: provider.AggregateRelease, GuestAgentVersion: cfg.Guest.AgentVersion, GuestImage: "template-bindings", Filesystem: "declared-by-template", Storage: cfg.HostObservation.StorageRoot, ProfileVersion: "v1", WorkloadVersion: string(cfg.Workload.Version), Cgroup: "v2", FrequencyPolicy: "unverified"}
 }
 
@@ -235,6 +258,7 @@ type platformCalibrationProber struct {
 	guest    *controller.SPIGuest
 	cfg      *config.Experiment
 	sequence int
+	batch    int64
 }
 
 func (p *platformCalibrationProber) Probe(ctx context.Context, request calibrate.ProbeRequest) (observation calibrate.Observation, err error) {
@@ -250,7 +274,7 @@ func (p *platformCalibrationProber) Probe(ctx context.Context, request calibrate
 		contentHash = spec.InputHash
 	}
 	p.sequence++
-	requestID := fmt.Sprintf("calibrate-%s-%d", request.Kind, p.sequence)
+	requestID := fmt.Sprintf("%s-calibrate-%d-%s-%d", p.provider.Name(), p.batch, request.Kind, p.sequence)
 	spec := platform.SandboxSpec{Resources: platform.ResourceSpec{VCPUCount: p.cfg.Matrix.VCPUCounts[0], MemoryMiB: p.cfg.Guest.MemoryMiB}, Role: domain.RoleNeighbor, Timeout: timeout, Placement: platform.PlacementRequest{Mode: p.cfg.Matrix.NUMAModes[0]}, IdempotencyKey: requestID, RequestID: requestID, GuestAgentVersion: p.cfg.Guest.AgentVersion, ContentHash: contentHash}
 	handle, err := p.provider.Create(ctx, spec)
 	if err != nil {
@@ -272,6 +296,16 @@ func (p *platformCalibrationProber) Probe(ctx context.Context, request calibrate
 			err = fmt.Errorf("probe not ready: ready=%v message=%s", probe.Ready, probe.Message)
 		}
 		return observation, fmt.Errorf("calibration probe failed: %w", err)
+	}
+	if p.cfg.HostObservation.RequireVerifiedSandboxMapping {
+		info, infoErr := p.provider.Info(ctx, handle)
+		if infoErr != nil || info.SandboxID != handle.SandboxID || info.VCPUCount != spec.Resources.VCPUCount || info.MemoryMiB != spec.Resources.MemoryMiB {
+			return observation, errors.New("calibration: resource identity not verified")
+		}
+		inv, invErr := p.provider.Inventory(ctx, handle)
+		if invErr != nil || !inv.Trusted || inv.NodeID == "" || inv.SandboxID != handle.SandboxID {
+			return observation, errors.New("calibration: placement not verified")
+		}
 	}
 	if request.Kind == "idle" {
 		observation.Stable = true

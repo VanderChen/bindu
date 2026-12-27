@@ -61,6 +61,24 @@ func Parse(data []byte) (*Experiment, error) {
 		}
 	}
 	cfg.ResolvedProvider = cfg.ResolvedProviderType()
+	// Preserve legacy defaults for existing experiments. Explicit arrival modes
+	// are never silently rewritten.
+	if cfg.ResolvedProvider == "cubesandbox" {
+		var specified struct {
+			Execution struct {
+				Arrival *string `yaml:"arrival"`
+			} `yaml:"execution"`
+		}
+		if err := document.Decode(&specified); err != nil {
+			return nil, err
+		}
+		if specified.Execution.Arrival == nil {
+			cfg.Execution.Arrival = "closed_loop"
+		}
+	}
+	if cfg.Execution.Arrival == "closed_loop" && cfg.Execution.RoundTimeoutSeconds == 0 {
+		cfg.Execution.RoundTimeoutSeconds = cfg.Execution.TimeoutSeconds * (cfg.Execution.WarmupTasks + cfg.Execution.TasksPerCell + 4)
+	}
 	return &cfg, nil
 }
 

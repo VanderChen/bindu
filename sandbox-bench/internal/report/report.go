@@ -94,6 +94,10 @@ func CoreChartData(results []domain.TaskResult) []CorePoint {
 }
 
 type DensityPoint struct {
+	Planned            int                         `json:"planned"`
+	Eligibility        string                      `json:"eligibility"`
+	TELP95             *float64                    `json:"tel_p95_ms"`
+	ClientP50          *float64                    `json:"client_p50_ms"`
 	D                  int                         `json:"d"`
 	N                  int                         `json:"n"`
 	Submitted          int                         `json:"submitted"`
@@ -160,15 +164,23 @@ func DensityChartData(results []domain.TaskResult) []DensityPoint {
 	out := make([]DensityPoint, 0, len(keys))
 	for _, k := range keys {
 		tasks := groups[k]
-		point := DensityPoint{D: k.d, VCPUCount: k.n, WorkloadID: k.workload, NUMAMode: k.numa, OCRGroup: k.group, Submitted: len(tasks), sloComparable: true}
-		var values []float64
+		point := DensityPoint{D: k.d, VCPUCount: k.n, WorkloadID: k.workload, NUMAMode: k.numa, OCRGroup: k.group, Planned: len(tasks), Eligibility: "legacy", sloComparable: true}
+		var values, tels []float64
+		if tasks[0].ClosedLoop {
+			point.Eligibility = "verified"
+		}
 		successes, good := 0, 0
 		for i, r := range tasks {
-			if r.Success && r.QualityPass {
-				successes++
+			if !r.ClosedLoop || r.Attempted {
+				point.Submitted++
 			}
-			if r.Valid && r.Success && r.QualityPass {
+			if r.ClosedLoop != tasks[0].ClosedLoop || r.ClosedLoop && (!r.DensityVerified || r.NodeID == "" || r.WindowMS <= 0) {
+				point.Eligibility = "unverified"
+			}
+			if r.Valid && r.Success && r.QualityPass && (!r.ClosedLoop || r.Attempted && r.DensityVerified) {
+				successes++
 				values = append(values, r.AE2ELMS)
+				tels = append(tels, r.TELMS)
 				if r.SLOPass {
 					good++
 				}
@@ -186,6 +198,11 @@ func DensityChartData(results []domain.TaskResult) []DensityPoint {
 			p95, _ := analyze.Percentile(values, .95)
 			ci, _ := analyze.BootstrapCI(values, .95, .95, 200, int64(42+k.d))
 			point.P95, point.P95CI = &p95, &ci
+			if tasks[0].ClosedLoop {
+				tel, _ := analyze.Percentile(tels, .95)
+				client, _ := analyze.Percentile(values, .5)
+				point.TELP95, point.ClientP50 = &tel, &client
+			}
 		}
 		if seconds, ok := densityMeasurementSeconds(tasks); ok {
 			goodput := float64(good) / seconds
@@ -197,6 +214,21 @@ func DensityChartData(results []domain.TaskResult) []DensityPoint {
 }
 
 func densityMeasurementSeconds(tasks []domain.TaskResult) (float64, bool) {
+	if len(tasks) > 0 && tasks[0].ClosedLoop {
+		windows := map[string]float64{}
+		for _, task := range tasks {
+			key := independentRunBlock(task) + "|" + task.CellID
+			if !task.ClosedLoop || task.WindowMS <= 0 || windows[key] > 0 && windows[key] != task.WindowMS {
+				return 0, false
+			}
+			windows[key] = task.WindowMS
+		}
+		var total float64
+		for _, ms := range windows {
+			total += ms
+		}
+		return total / 1000, total > 0
+	}
 	type window struct{ start, end time.Time }
 	windows := map[string]window{}
 	for _, task := range tasks {
@@ -269,7 +301,7 @@ func densitySLO(points []DensityPoint) []DensitySLOPoint {
 		for _, point := range group {
 			comparable = comparable && point.sloComparable && point.SLOMS == sloMS && point.SuccessRateMin == minSuccess
 			if point.P95 != nil {
-				statistics = append(statistics, analyze.DensityPoint{D: point.D, SuccessRate: point.SuccessRate, P95: *point.P95, Stable: true})
+				statistics = append(statistics, analyze.DensityPoint{D: point.D, SuccessRate: point.SuccessRate, P95: *point.P95, Stable: point.Eligibility != "unverified"})
 			}
 		}
 		if !comparable {

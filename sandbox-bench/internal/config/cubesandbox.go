@@ -34,6 +34,9 @@ func (c *Experiment) validateCube(p ProviderConfig) error {
 	if !c.HostObservation.RequireVerifiedSandboxMapping || !p.NodeObserver.Enabled || !p.NodeObserver.Trusted {
 		return errors.New("cubesandbox: trusted local Cubelet observer required")
 	}
+	if c.Execution.Arrival != "closed_loop" {
+		return errors.New("cubesandbox: use closed_loop for verified placement and scoring")
+	}
 	if e.TimeoutSeconds <= c.Execution.TimeoutSeconds || e.TimeoutSeconds <= c.Execution.RoundTimeoutSeconds {
 		return errors.New("cubesandbox: e2b.timeout_seconds (sandbox TTL) must exceed command and round budgets")
 	}

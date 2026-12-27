@@ -63,15 +63,22 @@ func (b *UDSBridge) call(ctx context.Context, method string, req BridgeRequest, 
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
+	req.Deadline = deadline
 	if err := connection.SetDeadline(deadline); err != nil {
 		return err
 	}
 	message := rpcRequest{JSONRPC: "2.0", ID: req.RequestID, Method: method, Params: req}
 	if err := json.NewEncoder(connection).Encode(message); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 	var response rpcResponse
 	if err := json.NewDecoder(io.LimitReader(connection, 8<<20)).Decode(&response); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 	if response.ID != message.ID || response.JSONRPC != "2.0" {
@@ -84,6 +91,9 @@ func (b *UDSBridge) call(ctx context.Context, method string, req BridgeRequest, 
 		return errors.New(Sanitize(response.Error.Message))
 	}
 
+	if len(response.Result) == 0 || response.Result[0] != '{' {
+		return errors.New("bridge missing result object")
+	}
 	if result != nil {
 		if method == "exec" {
 			var status struct {
@@ -142,5 +152,12 @@ func (b *UDSBridge) ConnectResume(ctx context.Context, req BridgeRequest) (Bridg
 	return result, err
 }
 func (b *UDSBridge) Kill(ctx context.Context, req BridgeRequest) error {
-	return b.call(ctx, "kill", req, nil)
+	var resp BridgeResponse
+	if err := b.call(ctx, "kill", req, &resp); err != nil {
+		return err
+	}
+	if !resp.Deleted || resp.SandboxID != "" && resp.SandboxID != req.SandboxID {
+		return errors.New("bridge did not confirm deletion")
+	}
+	return nil
 }

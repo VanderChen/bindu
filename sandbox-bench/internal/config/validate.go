@@ -54,6 +54,22 @@ func (c *Experiment) Validate() error {
 	if c.Execution.TasksPerCell <= 0 || c.Execution.IndependentRuns <= 0 || c.Execution.TimeoutSeconds <= 0 {
 		return errors.New("execution: counts and timeout must be positive")
 	}
+	if c.Execution.WarmupTasks < 0 || c.Execution.WarmupRuns < 0 || c.Execution.RoundTimeoutSeconds < 0 {
+		return errors.New("execution: negative warmup or round budget")
+	}
+	if c.Execution.Arrival == "closed_loop" {
+		if len(c.Workloads) != 0 {
+			return errors.New("closed_loop: use one workload per batch to isolate input versions and caches")
+		}
+		if c.Execution.ArrivalIntervalMS != 0 || c.Execution.RoundTimeoutSeconds < c.Execution.TimeoutSeconds {
+			return errors.New("execution: closed_loop requires no interval and a round budget at least as long as command timeout")
+		}
+		for _, kind := range c.ExperimentTypes {
+			if kind != "EXP-CORE" && kind != "EXP-DENSITY" {
+				return errors.New("closed_loop currently supports EXP-CORE and EXP-DENSITY")
+			}
+		}
+	}
 	if c.Statistics.ConfidenceLevel <= 0 || c.Statistics.ConfidenceLevel >= 1 || c.Statistics.BootstrapSamples <= 0 {
 		return errors.New("statistics: invalid confidence or bootstrap samples")
 	}

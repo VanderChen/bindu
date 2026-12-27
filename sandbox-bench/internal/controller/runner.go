@@ -149,6 +149,14 @@ type RunResult struct {
 }
 
 func (r *Runner) Run(ctx context.Context, cfg *config.Experiment, experimentTypes []string, runDir string) (RunResult, error) {
+	if cfg.Execution.Arrival == "closed_loop" {
+		if r.provider == nil || r.guest == nil {
+			return RunResult{}, errors.New("provider and guest required")
+		}
+		if err := r.initClosedRun(cfg, experimentTypes); err != nil {
+			return RunResult{}, err
+		}
+	}
 	if cfg.Execution.WarmupRuns <= 0 {
 		return r.run(ctx, cfg, experimentTypes, runDir, false)
 	}
@@ -219,6 +227,11 @@ func (r *Runner) run(ctx context.Context, cfg *config.Experiment, experimentType
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return RunResult{}, err
 	}
+	if cfg.Execution.Arrival == "closed_loop" {
+		if err := r.writePlan(runDir, cfg, cells); err != nil {
+			return RunResult{}, err
+		}
+	}
 	result := RunResult{RunDir: runDir, Manifest: domain.RunManifest{SchemaVersion: "v1alpha1", ToolVersion: "m2", WorkloadVersion: string(cfg.Workload.Version), RunID: r.RunID, ExperimentType: experimentTypes[0], Seed: cfg.Seed, Provider: r.provider.Name(), StartTime: time.Now().UTC(), ComponentVersions: map[string]string{}, WarmupRun: warmup}}
 	version, err := r.provider.Version(ctx)
 	if err != nil {
@@ -251,7 +264,19 @@ func (r *Runner) run(ctx context.Context, cfg *config.Experiment, experimentType
 		var cellMetrics []domain.MetricSample
 		var manifestEntries []domain.SandboxManifestEntry
 		var cleanupErrs []error
-		if cell.ExperimentType == "xneighbor" {
+		if cfg.Execution.Arrival == "closed_loop" {
+			cellResults, cellMetrics, manifestEntries, cleanupErrs = r.runClosedCell(ctx, cfg, cell)
+			for _, task := range cellResults {
+				if task.Attempted {
+					if result.Manifest.MeasurementStart.IsZero() || task.SubmitTime.Before(result.Manifest.MeasurementStart) {
+						result.Manifest.MeasurementStart = task.SubmitTime
+					}
+					if task.AvailableTime.After(result.Manifest.MeasurementEnd) {
+						result.Manifest.MeasurementEnd = task.AvailableTime
+					}
+				}
+			}
+		} else if cell.ExperimentType == "xneighbor" {
 			cellResults, cellMetrics, manifestEntries, cleanupErrs = r.runXNeighborCell(ctx, cfg, cell)
 		} else {
 			cellResults, cellMetrics, manifestEntries, cleanupErrs = r.runCell(ctx, cfg, cell)
@@ -266,7 +291,7 @@ func (r *Runner) run(ctx context.Context, cfg *config.Experiment, experimentType
 			}
 		}
 		for _, task := range cellResults {
-			if !task.Success || !task.QualityPass || task.ErrorClass == string(calibrate.PressureMismatch) {
+			if !task.Success || !task.QualityPass || (task.ClosedLoop && !task.Valid) || task.ErrorClass == string(calibrate.PressureMismatch) {
 				failedTasks++
 			}
 		}

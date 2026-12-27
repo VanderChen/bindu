@@ -19,7 +19,7 @@ func TestCubeSandboxConfiguration(t *testing.T) {
         ca_file: /cert
         agent_sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       e2b:
-        timeout_seconds: 7200
+        timeout_seconds: 14400
         bridge_uds: /run/cube.sock`, 1)
 	yaml += "host_observation: {require_verified_sandbox_mapping: true}\n"
 	check := func(in string) error {
@@ -41,7 +41,7 @@ func TestCubeSandboxConfiguration(t *testing.T) {
 		{"proxy_domain: cube.app", "proxy_domain: https://cube.app"},
 		{"trusted: true", "trusted: false"},
 		{"node_id: cpu", "node_id: ''"},
-		{"timeout_seconds: 7200", "timeout_seconds: 300"},
+		{"timeout_seconds: 14400", "timeout_seconds: 300"},
 		{"ca_file: /cert", "ca_file: /cert\n        typo: invalid"},
 	} {
 		if check(strings.Replace(yaml, change[0], change[1], 1)) == nil {
