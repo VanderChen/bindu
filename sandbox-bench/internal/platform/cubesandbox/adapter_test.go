@@ -52,6 +52,7 @@ func TestBindingAndPlacement(t *testing.T) {
 		func(r *e2b.BridgeResponse) { r.NodeID = "other" },
 		func(r *e2b.BridgeResponse) { r.CgroupPath = "/" },
 		func(r *e2b.BridgeResponse) { r.CPUMilli = 1000 },
+		func(r *e2b.BridgeResponse) { r.CPUMilli = 0 },
 		func(r *e2b.BridgeResponse) { r.MemoryMiB = 2000 },
 		func(r *e2b.BridgeResponse) { r.State = "paused" },
 		func(r *e2b.BridgeResponse) { r.SandboxID = "b" },

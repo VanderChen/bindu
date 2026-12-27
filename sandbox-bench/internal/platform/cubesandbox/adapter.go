@@ -128,7 +128,7 @@ func (a *Adapter) inspect(ctx context.Context, h platform.SandboxHandle) (e2b.Br
 		return r, e2b.WrapError(Name, "info", err)
 	}
 	b := a.cfg.CubeSandbox
-	if r.SandboxID != h.SandboxID || r.TemplateID != b.TemplateID || r.VCPUCount*1000 != b.CPUMilli || (r.CPUMilli != 0 && r.CPUMilli != b.CPUMilli) || r.MemoryMiB != b.MemoryMiB || r.State != "running" {
+	if r.SandboxID != h.SandboxID || r.TemplateID != b.TemplateID || r.VCPUCount*1000 != b.CPUMilli || r.CPUMilli != b.CPUMilli || r.MemoryMiB != b.MemoryMiB || r.State != "running" {
 		return r, platform.NewError(platform.ErrAdmissionDenied, "info", Name, errors.New("unexpected identity, state or resource allocation"))
 	}
 	return r, nil

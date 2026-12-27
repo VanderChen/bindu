@@ -14,14 +14,21 @@ def node_id():
     return socket.gethostname() + "-" + machine[:12]
 
 
-def local_vmm(sandbox_id, vcpus, proc=Path("/proc"), cgroups=Path("/sys/fs/cgroup")):
+def local_vmm(sandbox_id, vcpus, proc=Path("/proc"), cgroups=Path("/sys/fs/cgroup"),
+              kvm=Path("/sys/kernel/debug/kvm")):
     """Match the exact ID in argv, the Cube shim executable and live KVM fds.
 
-    A shim and a VMM can have the same argv. A shim without the KVM VM fd
-    is not the VMM. Do not infer placement from an API domain or a log line.
+    KVM debugfs names the thread which opened the VM fd. In the threaded
+    Cube shim this TID differs from the TGID listed in cgroup.procs. Link
+    the two through /proc, keeping the group leader as the process ID.
     """
     matches = []
-    for path in proc.glob("[0-9]*"):
+    for vm in kvm.glob("[0-9]*-*"):
+        match = re.fullmatch(r"(\d+)-(\d+)", vm.name)
+        if not match or not vm.is_dir():
+            continue
+        tid, vmfd = match.groups()
+        path = proc / tid
         try:
             if (path / "comm").read_text().strip() != "vmm":
                 continue
@@ -32,7 +39,14 @@ def local_vmm(sandbox_id, vcpus, proc=Path("/proc"), cgroups=Path("/sys/fs/cgrou
             cg = (path / "cgroup").read_text().strip().removeprefix("0::")
             if not re.fullmatch(r"/cube_sandbox(_v2)?/sandbox/\d+", cg):
                 continue
-            if path.name not in (cgroups / cg[1:] / "cgroup.procs").read_text().split():
+            leader = re.search(r"^Tgid:\s*(\d+)$", (path / "status").read_text(), re.M)
+            if not leader:
+                continue
+            pid = leader[1]
+            if pid not in (cgroups / cg[1:] / "cgroup.procs").read_text().split():
+                continue
+            tasks = proc / pid / "task"
+            if not (tasks / tid).is_dir() or os.readlink(path / "fd" / vmfd) != "anon_inode:kvm-vm":
                 continue
             fds = set()
             for fd in (path / "fd").iterdir():
@@ -47,8 +61,8 @@ def local_vmm(sandbox_id, vcpus, proc=Path("/proc"), cgroups=Path("/sys/fs/cgrou
             }:
                 continue
             matches.append({
-                "pid": [int(path.name)],
-                "tids": sorted(int(t.name) for t in (path / "task").iterdir()),
+                "pid": [int(pid)],
+                "tids": sorted(int(t.name) for t in tasks.iterdir()),
                 "cgroup_path": cg, "node_id": node_id(), "observer_trusted": True,
             })
         except (FileNotFoundError, ProcessLookupError):
