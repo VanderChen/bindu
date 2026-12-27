@@ -10,8 +10,7 @@ import (
 
 	"sandbox-bench/internal/config"
 	"sandbox-bench/internal/platform"
-	"sandbox-bench/internal/platform/fake"
-	"sandbox-bench/internal/platform/kuasar"
+	"sandbox-bench/internal/providers"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -48,21 +47,12 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 func capabilities(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("capabilities", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	provider := flags.String("provider", "kuasar_sandbox", "provider type (kuasar_sandbox or fake)")
+	provider := flags.String("provider", "kuasar_sandbox", "registered provider type")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	ctx := context.Background()
-	var p platform.SandboxPlatform
-	var err error
-	switch *provider {
-	case "fake":
-		p = fake.New(fake.Config{Capabilities: fake.FullCapabilities(), Version: platform.PlatformVersion{Provider: "fake", Version: "m0"}})
-	case "kuasar_sandbox":
-		p, err = kuasar.New(config.ProviderConfig{Type: "kuasar_sandbox", Enabled: true, NUMAPlacement: config.NUMAPlacementConfig{Mode: "single_endpoint", DefaultDomain: "platform_default"}}, nil, nil)
-	default:
-		err = fmt.Errorf("unknown provider %q", *provider)
-	}
+	p, err := providers.Registry(providers.Options{Offline: true}).Create(*provider, config.ProviderConfig{Type: *provider, Enabled: true})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -109,6 +99,10 @@ func validate(args []string, stdout, stderr io.Writer) int {
 	cfg, err := config.Parse(data)
 	if err == nil {
 		err = cfg.Validate()
+	}
+	if err == nil {
+		name := cfg.SandboxPlatform.DefaultProvider
+		_, err = providers.Registry(providers.Options{Offline: true}).Create(name, cfg.SandboxPlatform.Providers[name])
 	}
 	if err == nil {
 		err = cfg.ValidateObserverAdmission()

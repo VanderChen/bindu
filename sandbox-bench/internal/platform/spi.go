@@ -52,19 +52,36 @@ func NewError(class ErrorClass, op, provider string, err error) *Error {
 	return &Error{Class: class, Operation: op, Provider: provider, Err: err}
 }
 
+// A provider may implement independent control-plane and execution clients.
+// Compose them here so drivers never need to inspect the provider type.
 type SandboxPlatform interface {
+	Descriptor
+	Lifecycle
+	Executor
+	Observer
+}
+
+type Descriptor interface {
 	Name() string
 	Version(context.Context) (PlatformVersion, error)
 	Capabilities(context.Context) (PlatformCapabilities, error)
 	Validate(context.Context, SandboxSpec) error
+}
+
+type Lifecycle interface {
 	Create(context.Context, SandboxSpec) (SandboxHandle, error)
-	Probe(context.Context, SandboxHandle) (ProbeResult, error)
-	Execute(context.Context, SandboxHandle, ExecRequest) (ExecResult, error)
-	Info(context.Context, SandboxHandle) (SandboxInfo, error)
 	Pause(context.Context, SandboxHandle) error
 	ConnectResume(context.Context, string) (SandboxHandle, error)
 	Delete(context.Context, SandboxHandle) error
 	ForceCleanup(context.Context, SandboxHandle) error
+}
+
+type Executor interface {
+	Probe(context.Context, SandboxHandle) (ProbeResult, error)
+	Execute(context.Context, SandboxHandle, ExecRequest) (ExecResult, error)
+}
+type Observer interface {
+	Info(context.Context, SandboxHandle) (SandboxInfo, error)
 	Inventory(context.Context, SandboxHandle) (SandboxInventory, error)
 }
 type ResourceSpec struct {
@@ -138,6 +155,7 @@ type ExecRequest struct {
 	IdempotencyKey string        `json:"idempotency_key"`
 }
 type ExecResult struct {
+	Truncated  bool            `json:"truncated,omitempty"`
 	ExitCode   int             `json:"exit_code"`
 	Stdout     string          `json:"stdout"`
 	Stderr     string          `json:"stderr"`

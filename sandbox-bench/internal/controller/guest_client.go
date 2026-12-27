@@ -40,6 +40,9 @@ func (g *SPIGuest) call(ctx context.Context, handle platform.SandboxHandle, requ
 	if err != nil {
 		return guest.Response{}, err
 	}
+	if result.Truncated {
+		return guest.Response{}, errors.New("truncated guest response")
+	}
 	if result.ExitCode != 0 {
 		return guest.Response{}, fmt.Errorf("guest command exit %d: %s", result.ExitCode, result.Stderr)
 	}

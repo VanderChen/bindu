@@ -1,11 +1,11 @@
-package kuasar
+package e2b
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -57,27 +57,42 @@ func (b *UDSBridge) call(ctx context.Context, method string, req BridgeRequest, 
 		return err
 	}
 	defer connection.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = connection.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	defer stop()
+	deadline := req.Deadline
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := connection.SetDeadline(deadline); err != nil {
+		return err
 	}
 	message := rpcRequest{JSONRPC: "2.0", ID: req.RequestID, Method: method, Params: req}
 	if err := json.NewEncoder(connection).Encode(message); err != nil {
 		return err
 	}
 	var response rpcResponse
-	if err := json.NewDecoder(bufio.NewReader(connection)).Decode(&response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(connection, 8<<20)).Decode(&response); err != nil {
 		return err
+	}
+	if response.ID != message.ID || response.JSONRPC != "2.0" {
+		return errors.New("bridge protocol or request ID mismatch")
 	}
 	if response.Error != nil {
 		if response.Error.Data != nil {
-			return &BridgeError{Class: response.Error.Data.Class, Message: sanitize(response.Error.Data.Message)}
+			return &BridgeError{Class: response.Error.Data.Class, Message: Sanitize(response.Error.Data.Message)}
 		}
-		return errors.New(sanitize(response.Error.Message))
+		return errors.New(Sanitize(response.Error.Message))
 	}
-	if response.ID != message.ID {
-		return errors.New("bridge response request ID mismatch")
-	}
+
 	if result != nil {
+		if method == "exec" {
+			var status struct {
+				ExitCode *int `json:"exit_code"`
+			}
+			if json.Unmarshal(response.Result, &status) != nil || status.ExitCode == nil {
+				return errors.New("bridge exec missing exit code")
+			}
+		}
 		if err := json.Unmarshal(response.Result, result); err != nil {
 			return err
 		}

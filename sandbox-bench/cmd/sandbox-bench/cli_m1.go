@@ -19,8 +19,7 @@ import (
 	"sandbox-bench/internal/domain"
 	"sandbox-bench/internal/guest"
 	"sandbox-bench/internal/platform"
-	"sandbox-bench/internal/platform/fake"
-	"sandbox-bench/internal/platform/kuasar"
+	"sandbox-bench/internal/providers"
 	"sandbox-bench/internal/report"
 	"sandbox-bench/internal/workload"
 )
@@ -54,33 +53,7 @@ func loadExperimentWith(path string, requireCalibration bool) (*config.Experimen
 }
 
 func experimentProvider(ctx context.Context, cfg *config.Experiment, state string) (platform.SandboxPlatform, error) {
-	providerConfig := cfg.SandboxPlatform.Providers[cfg.SandboxPlatform.DefaultProvider]
-	switch providerConfig.Type {
-	case "fake":
-		return fake.New(fake.Config{Capabilities: fake.FullCapabilities(), Version: platform.PlatformVersion{Provider: "fake", Version: "m1"}}), nil
-	case "kuasar_sandbox":
-		if state == "" {
-			state = filepath.Join(".sandbox-bench", "routes")
-		}
-		routes, err := kuasar.NewDiskRouteStore(state)
-		if err != nil {
-			return nil, err
-		}
-		provider, err := kuasar.New(providerConfig, kuasar.NewUDSBridge(providerConfig.E2B.BridgeUDS), routes)
-		if err != nil {
-			return nil, err
-		}
-		version, err := provider.Version(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if err := cfg.ValidatePlatformRelease(config.PlatformRelease{AggregateRelease: version.Release, SDKVersion: version.SDKVersion}); err != nil {
-			return nil, err
-		}
-		return provider, nil
-	default:
-		return nil, fmt.Errorf("unknown provider %q", providerConfig.Type)
-	}
+	return providers.Open(ctx, cfg, state)
 }
 
 func runExperimentCommand(args []string, stdout, stderr io.Writer) int {

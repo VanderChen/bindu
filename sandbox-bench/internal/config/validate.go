@@ -61,6 +61,14 @@ func (c *Experiment) Validate() error {
 		return errors.New("host_observation.available_physical_cpus: must not be negative")
 	}
 	p := c.SandboxPlatform.Providers[c.SandboxPlatform.DefaultProvider]
+	if p.CubeSandbox != nil && p.Type != "cubesandbox" {
+		return errors.New("sandbox_platform: cubesandbox settings on another provider")
+	}
+	if p.Type == "cubesandbox" {
+		if err := c.validateCube(p); err != nil {
+			return err
+		}
+	}
 	if p.Type == "kuasar_sandbox" {
 		if p.AggregateRelease == "" || p.E2B.SDKVersion == "" || p.E2B.APIEndpoint == "" {
 			return errors.New("sandbox_platform: aggregate release, SDK version and endpoint must be fixed")
@@ -103,7 +111,7 @@ func (c *Experiment) ValidateProvider() error {
 			return fmt.Errorf("sandbox_platform.default_provider: provider %q is disabled", c.SandboxPlatform.DefaultProvider)
 		}
 		switch p.Type {
-		case "kuasar_sandbox", "cloud_hypervisor_direct", "fake":
+		case "kuasar_sandbox", "cubesandbox", "fake":
 		default:
 			return fmt.Errorf("sandbox_platform.default_provider: unknown provider type %q", p.Type)
 		}

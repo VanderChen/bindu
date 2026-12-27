@@ -27,7 +27,18 @@ type SandboxPlatformConfig struct {
 	Providers       map[string]ProviderConfig `yaml:"providers" json:"providers"`
 }
 
+type CubeSandboxConfig struct {
+	TemplateID  string `yaml:"template_id" json:"template_id"`
+	CPUMilli    int    `yaml:"cpu_milli" json:"cpu_milli"`
+	MemoryMiB   int    `yaml:"memory_mib" json:"memory_mib"`
+	ProxyDomain string `yaml:"proxy_domain" json:"proxy_domain"`
+	CAFile      string `yaml:"ca_file" json:"ca_file"`
+	NodeID      string `yaml:"node_id" json:"node_id"`
+	AgentSHA256 string `yaml:"agent_sha256" json:"agent_sha256"`
+}
+
 type ProviderConfig struct {
+	CubeSandbox      *CubeSandboxConfig  `yaml:"cubesandbox,omitempty" json:"cubesandbox,omitempty"`
 	Type             string              `yaml:"type" json:"type"`
 	Enabled          bool                `yaml:"enabled" json:"enabled"`
 	AggregateRelease string              `yaml:"aggregate_release,omitempty" json:"aggregate_release,omitempty"`
@@ -135,15 +146,16 @@ type WorkloadConfig struct {
 }
 
 type ExecutionConfig struct {
-	IndependentRuns    int    `yaml:"independent_runs" json:"independent_runs"`
-	TasksPerCell       int    `yaml:"tasks_per_cell" json:"tasks_per_cell"`
-	WarmupTasks        int    `yaml:"warmup_tasks" json:"warmup_tasks"`
-	WarmupRuns         int    `yaml:"warmup_runs" json:"warmup_runs"`
-	Arrival            string `yaml:"arrival" json:"arrival"`
-	ArrivalIntervalMS  int    `yaml:"arrival_interval_ms,omitempty" json:"arrival_interval_ms,omitempty"`
-	RandomizeCellOrder bool   `yaml:"randomize_cell_order" json:"randomize_cell_order"`
-	TimeoutSeconds     int    `yaml:"timeout_seconds" json:"timeout_seconds"`
-	Mode               string `yaml:"mode" json:"mode"`
+	RoundTimeoutSeconds int    `yaml:"round_timeout_seconds,omitempty" json:"round_timeout_seconds,omitempty"`
+	IndependentRuns     int    `yaml:"independent_runs" json:"independent_runs"`
+	TasksPerCell        int    `yaml:"tasks_per_cell" json:"tasks_per_cell"`
+	WarmupTasks         int    `yaml:"warmup_tasks" json:"warmup_tasks"`
+	WarmupRuns          int    `yaml:"warmup_runs" json:"warmup_runs"`
+	Arrival             string `yaml:"arrival" json:"arrival"`
+	ArrivalIntervalMS   int    `yaml:"arrival_interval_ms,omitempty" json:"arrival_interval_ms,omitempty"`
+	RandomizeCellOrder  bool   `yaml:"randomize_cell_order" json:"randomize_cell_order"`
+	TimeoutSeconds      int    `yaml:"timeout_seconds" json:"timeout_seconds"`
+	Mode                string `yaml:"mode" json:"mode"`
 }
 
 type StatisticsConfig struct {

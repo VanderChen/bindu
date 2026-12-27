@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"sync"
 
 	"sandbox-bench/internal/config"
 	"sandbox-bench/internal/domain"
 	"sandbox-bench/internal/platform"
+	"sandbox-bench/internal/platform/e2b"
 )
 
 type route struct {
@@ -378,42 +378,5 @@ func (a *Adapter) Inventory(ctx context.Context, h platform.SandboxHandle) (plat
 	return inv, nil
 }
 
-var secretPattern = regexp.MustCompile(`(?i)(api_key|apikey|token|access_token|authorization)(["'\s]*[:=]["'\s]*)([^ ,;"'}]+)`)
-
-func sanitize(message string) string {
-	return secretPattern.ReplaceAllString(message, "$1$2[REDACTED]")
-}
-func WrapBridgeError(op string, err error) error {
-	if err == nil {
-		return nil
-	}
-	class := platform.ErrPlatformError
-	var bridgeErr *BridgeError
-	if errors.As(err, &bridgeErr) {
-		switch bridgeErr.Class {
-		case "timeout":
-			class = platform.ErrTimeout
-		case "capability_unsupported":
-			class = platform.ErrCapabilityUnsupported
-		case "template_binding_missing":
-			class = platform.ErrTemplateBindingMissing
-		case "placement_route_missing":
-			class = platform.ErrPlacementRouteMissing
-		case "placement_verification_failed":
-			class = platform.ErrPlacementVerificationFailed
-		case "admission_denied":
-			class = platform.ErrAdmissionDenied
-		case "resource_exhausted":
-			class = platform.ErrResourceExhausted
-		case "cleanup_failed":
-			class = platform.ErrCleanupFailed
-		case "probe_failed":
-			class = platform.ErrProbeFailed
-		}
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		class = platform.ErrTimeout
-	}
-	return platform.NewError(class, op, "kuasar_sandbox", errors.New(sanitize(err.Error())))
-}
-func wrapBridge(op string, err error) error { return WrapBridgeError(op, err) }
+func WrapBridgeError(op string, err error) error { return e2b.WrapError("kuasar_sandbox", op, err) }
+func wrapBridge(op string, err error) error      { return WrapBridgeError(op, err) }
