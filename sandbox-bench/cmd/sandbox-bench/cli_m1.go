@@ -74,7 +74,9 @@ func runExperimentCommand(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *types == "" {
-		*types = strings.Join(cfg.ExperimentTypes, ",")
+		if cfg.Execution.Arrival == "closed_loop" {
+			*types = strings.Join(cfg.ExperimentTypes, ",")
+		}
 		if *types == "" {
 			*types = "EXP-CORE"
 		}

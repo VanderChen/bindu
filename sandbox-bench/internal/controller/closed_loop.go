@@ -225,13 +225,13 @@ func (r *Runner) closedTask(ctx context.Context, cfg *config.Experiment, c Cell,
 		task.Valid = false
 		task.FailureStage = "task"
 	} else {
-		if c.Workload.ID == "WL-MIX" && c.Workload.Version == workload.VersionV2 {
-			if err := workload.VerifyMixV2(task, samples, c.Workload.CacheState); err != nil || task.TaskID != id || task.GuestVCPUCount != c.VCPUCount {
+		if task.TaskID != id || task.GuestVCPUCount != c.VCPUCount || task.WorkloadID != c.Workload.ID || task.WorkloadVersion != string(c.Workload.Version) {
+			task.QualityPass = false
+			task.ErrorMessage = "unexpected guest task ID, workload version or vCPU count"
+		} else if c.Workload.ID == "WL-MIX" && c.Workload.Version == workload.VersionV2 {
+			if err := workload.VerifyMixV2(task, samples, c.Workload.CacheState); err != nil {
 				task.QualityPass = false
-				task.ErrorMessage = "unexpected guest task ID or vCPU count"
-				if err != nil {
-					task.ErrorMessage = err.Error()
-				}
+				task.ErrorMessage = err.Error()
 			}
 		}
 		if !task.QualityPass || !task.Valid {
@@ -275,7 +275,8 @@ func (r *Runner) runClosedCell(parent context.Context, cfg *config.Experiment, c
 	parallelWorkers(workers, func(i int, w *closedWorker) {
 		w.tasks = make([]domain.TaskResult, cfg.Execution.TasksPerCell)
 		if err := ctx.Err(); err != nil {
-			w.fail("budget", err)
+			w.entry.RequestID, w.entry.CellID = r.requestID(c, i), c.ID
+			w.fail("not_started", err)
 			return
 		}
 		prep, cancel := context.WithTimeout(ctx, time.Duration(cfg.Execution.TimeoutSeconds)*time.Second)

@@ -183,6 +183,10 @@ func (r *Runner) Run(ctx context.Context, cfg *config.Experiment, experimentType
 		warmups = append(warmups, warmup)
 		if err != nil {
 			warmupErrors = append(warmupErrors, err)
+			if cfg.Execution.Arrival == "closed_loop" {
+				r.RunID = baseRunID
+				return RunResult{RunDir: runDir, WarmupRuns: warmups}, fmt.Errorf("warmup run failed before formal release: %w", err)
+			}
 		}
 	}
 	r.RunID = baseRunID
@@ -259,14 +263,29 @@ func (r *Runner) run(ctx context.Context, cfg *config.Experiment, experimentType
 		return result, err
 	}
 	failedTasks := 0
+	roundCtx, stopRounds := context.WithCancel(ctx)
+	defer stopRounds()
 	for _, cell := range cells {
 		var cellResults []domain.TaskResult
 		var cellMetrics []domain.MetricSample
 		var manifestEntries []domain.SandboxManifestEntry
 		var cleanupErrs []error
 		if cfg.Execution.Arrival == "closed_loop" {
-			cellResults, cellMetrics, manifestEntries, cleanupErrs = r.runClosedCell(ctx, cfg, cell)
+			cellResults, cellMetrics, manifestEntries, cleanupErrs = r.runClosedCell(roundCtx, cfg, cell)
+			// Preserve the full plan, but do not send further requests after a
+			// failed setup, placement check, uncertain execution or cleanup.
+			for _, entry := range manifestEntries {
+				if entry.FailureStage != "" {
+					stopRounds()
+				}
+			}
+			if len(cleanupErrs) > 0 {
+				stopRounds()
+			}
 			for _, task := range cellResults {
+				if task.FailureStage == "task" {
+					stopRounds()
+				}
 				if task.Attempted {
 					if result.Manifest.MeasurementStart.IsZero() || task.SubmitTime.Before(result.Manifest.MeasurementStart) {
 						result.Manifest.MeasurementStart = task.SubmitTime

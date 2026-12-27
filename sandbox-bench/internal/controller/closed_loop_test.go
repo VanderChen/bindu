@@ -86,7 +86,7 @@ func TestClosedPlanBarrierAndClocks(t *testing.T) {
 			executing[h.SandboxID] = false
 			mu.Unlock()
 		}
-		return domain.TaskResult{TaskID: id, Success: true, QualityPass: true, Valid: true, AE2ELMS: 9999, TELMS: 111}
+		return domain.TaskResult{TaskID: id, GuestVCPUCount: c.VCPUCount, WorkloadID: c.Workload.ID, WorkloadVersion: string(c.Workload.Version), Success: true, QualityPass: true, Valid: true, AE2ELMS: 9999, TELMS: 111}
 	}}
 	r := NewRunner(p, g)
 	result, err := r.Run(context.Background(), cfg, []string{"EXP-DENSITY"}, dir)
@@ -138,11 +138,11 @@ func TestClosedSetupFailuresKeepDenominatorAndClean(t *testing.T) {
 				failures[tc.op] = platform.ErrPlatformError
 			}
 			p := &placementFake{fake.New(fake.Config{Capabilities: fake.FullCapabilities(), Failures: failures}), tc.other}
-			g := &scriptedGuest{run: func(context.Context, platform.SandboxHandle, Cell, string) domain.TaskResult {
+			g := &scriptedGuest{run: func(_ context.Context, _ platform.SandboxHandle, c Cell, id string) domain.TaskResult {
 				if tc.op != "delete" {
 					t.Error("scored without setup")
 				}
-				return domain.TaskResult{Success: true, QualityPass: true, Valid: true}
+				return domain.TaskResult{TaskID: id, GuestVCPUCount: c.VCPUCount, WorkloadID: c.Workload.ID, WorkloadVersion: string(c.Workload.Version), Success: true, QualityPass: true, Valid: true}
 			}}
 			result, err := NewRunner(p, g).Run(context.Background(), closedConfig(), []string{"EXP-DENSITY"}, t.TempDir())
 			if err == nil || len(result.Results) != 6 || p.ResourceCount() != 0 {
@@ -173,6 +173,31 @@ func TestClosedUnknownOutcomeDoesNotRetry(t *testing.T) {
 	for i, task := range result.Results {
 		if task.Attempted != (i%3 == 0) || task.Valid {
 			t.Fatalf("uncertain command replay: %+v", task)
+		}
+	}
+}
+
+func TestClosedFailedCleanupStopsNextRound(t *testing.T) {
+	cfg := closedConfig()
+	cfg.Execution.IndependentRuns = 2
+	cfg.Execution.WarmupTasks = 0
+	p := fake.New(fake.Config{Capabilities: fake.FullCapabilities(), Failures: map[string]platform.ErrorClass{"delete": platform.ErrCleanupFailed}})
+	result, err := NewRunner(p, uncertainGuest{}).Run(context.Background(), cfg, []string{"EXP-DENSITY"}, t.TempDir())
+	if err == nil || len(result.Results) != 12 || p.ResourceCount() != 0 {
+		t.Fatal(err)
+	}
+	creates := 0
+	for _, op := range p.Operations() {
+		if op.Name == "create" {
+			creates++
+		}
+	}
+	if creates != 2 {
+		t.Fatalf("created %d sandboxes after cleanup errors", creates)
+	}
+	for _, row := range result.Results[6:] {
+		if row.Attempted || row.Valid || row.FailureStage != "not_started" {
+			t.Fatal(row)
 		}
 	}
 }

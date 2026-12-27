@@ -69,7 +69,7 @@ func Open(ctx context.Context, cfg *config.Experiment, state string) (platform.S
 	if err != nil {
 		return nil, err
 	}
-	if p.AggregateRelease != "" || p.E2B.SDKVersion != "" {
+	if p.Type != "fake" && (p.AggregateRelease != "" || p.E2B.SDKVersion != "") {
 		if err = cfg.ValidatePlatformRelease(config.PlatformRelease{AggregateRelease: version.Release, SDKVersion: version.SDKVersion}); err != nil {
 			return nil, err
 		}
