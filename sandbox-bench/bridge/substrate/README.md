@@ -11,6 +11,20 @@ release tag and digest. The config's image fields use digest references.
 `container_mib: 0` means no explicit container override. Any positive limit is
 a separate profile and requires a matching template and guest cgroup proof.
 
+If a capped guest hides cgroupfs, run the bridge with both
+`--kata-stats /absolute/path/to/helper` and `--kata-stats-sha256 DIGEST`.
+Use an operator-owned, read-only observer built against the Worker's Kata
+client. It takes the verified VMM PID and Actor UID, checks the VMM identity
+and queries StatsContainer for the template's only container, `guest`.
+It must print one JSON object with string fields `pid`, `actor_uid`,
+`container` (`c_guest`) and integer fields `current`, `limit`, `peak` (bytes)
+and `failcnt`. The bridge pins the executable digest, checks the limit on
+every placement observation and records the proof. A visible guest cgroup
+must also agree. With hidden cgroupfs, only the unified namespace root
+(`0::/`) is accepted. The resulting proof covers the named container.
+Limits on hidden ancestors and subgroups cannot be independently verified.
+Missing evidence prevents workload execution.
+
 Run the release-matched `kubectl-ate` and `kubectl` with an external
 `KUBECONFIG`. Keep curl on PATH. The local bridge shares the JSON-RPC envelope
 with the other providers. Generate the guest client outside the checkout. The

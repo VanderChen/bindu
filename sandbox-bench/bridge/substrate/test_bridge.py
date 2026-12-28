@@ -1,5 +1,7 @@
 """Tests with the same generated guest.proto classes used by the live bridge."""
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 from types import SimpleNamespace
 import threading
 import time
@@ -11,7 +13,7 @@ import guest_pb2 as rpc
 from kuasar_e2b.protocol import BridgeError
 from . import server
 from .guest import BINARY, Guest, LIMIT, collect, limit_paths
-from .observer import Observer, binding
+from .observer import KataStats, Observer, binding
 
 
 def terminal(pid="p", state=rpc.PROCESS_STATE_EXITED):
@@ -60,6 +62,61 @@ def test_guest_controller():
     assert list(limit_paths(["0::/other"], mounts)) == []
     with pytest.raises(BridgeError):
         list(limit_paths(["0::/../child"], mounts))
+
+
+@pytest.mark.parametrize("mounted,limit,kata,group,ok", [
+    (False, None, None, "0::/", False), (False, None, 1024, "0::/", False),
+    (False, None, 1536, "0::/", True), (False, None, 1536, "0::/other", False),
+    (False, None, 1536, "1:cpu:/", False),
+    (True, 1536, 1536, "0::/", True), (True, 1536, None, "0::/", True),
+    (True, 1024, 1536, "0::/", False), (True, 1536, 1024, "0::/", False),
+    (True, None, 1536, "0::/", False),
+])
+def test_explicit_cap(mounted, limit, kata, group, ok):
+    guest = Guest("s", "a")
+    mount = "1 0 0:1 / /tmp rw - virtiofs work rw"
+    if mounted:
+        mount += "\n2 0 0:2 / /sys/fs/cgroup rw - cgroup2 cgroup rw"
+    limits = "" if limit is None else f"/sys/fs/cgroup/memory.max {limit << 20}"
+    guest.execute = Mock(side_effect=[dict(exit_code=0, truncated=False, stdout=x) for x in
+                         ("digest agent", mount, "4096 900000", "0-1", group, limits, "6")])
+    b = dict(cpu_milli=2000, agent_sha256="digest", container_mib=1536)
+    if ok:
+        assert guest.verify(5, b, kata and kata << 20)["groups"] == ["0::/"]
+    else:
+        with pytest.raises(BridgeError, match="memory limit mismatch"):
+            guest.verify(5, b, kata and kata << 20)
+
+
+def test_kata_proof(tmp_path, provider):
+    path = tmp_path / "stats"
+    for file, digest in [(None, "a"*64), (path, "bad"), (path, None), (server.Path("p"), "a"*64)]:
+        with pytest.raises(BridgeError):
+            KataStats(file, digest)
+    end = time.monotonic() + 10
+    cap = 1536 << 20
+    valid = dict(actor_uid="uid", pid="42", container="c_guest", current=17, limit=cap,
+                 peak=20, failcnt=0)
+
+    def helper(**overrides):
+        result = json.dumps(dict(valid, **overrides))
+        path.write_text("#!/bin/sh\n[ \"$1:$2\" = '42:uid' ] || exit 1\necho '" + result + "'\n")
+        path.chmod(0o700)
+        return KataStats(path, hashlib.sha256(path.read_bytes()).hexdigest())
+
+    observer = helper()
+    assert observer.read(end, "uid", 42, cap) == valid
+    with pytest.raises(BridgeError, match="explicit container limit"):
+        Observer(provider, end, observer)
+    path.chmod(0o720)
+    with pytest.raises(BridgeError, match="untrusted"):
+        observer.read(end, "uid", 42, cap)
+    for field, value in [("actor_uid", "other"), ("pid", "43"), ("container", "c_other"),
+                         ("limit", cap + 1), ("current", 0)]:
+        with pytest.raises(BridgeError, match="wrong Kata"):
+            helper(**{field: value}).read(end, "uid", 42, cap)
+    with pytest.raises(BridgeError, match="untrusted"):
+        observer.read(end, "uid", 42, cap)
 
 
 @pytest.fixture
@@ -236,3 +293,30 @@ def test_evidence_io_failure_cannot_prevent_cleanup(provider, tmp_path, monkeypa
     with pytest.raises(OSError):
         bridge.delivery("u", False)
     assert actor.delete.call_count == 2
+    bridge.event = Mock(side_effect=[None, OSError()])
+    node.template = Mock(side_effect=TimeoutError())
+    delete = Mock()
+    monkeypatch.setattr(server.Actor, "delete", delete)
+    with pytest.raises(OSError):
+        bridge.create(time.monotonic() + 30, dict(request_id="req", idempotency_key="fresh"))
+    assert bridge.event.call_args.args[0] == "failed_create"
+    delete.assert_called_once()
+
+
+def test_observer_rechecks_cap_and_revokes_execution():
+    node = Mock()
+    node.ref, node.b = {"name": "capped"}, dict(container_mib=1536)
+    node.activation.return_value = "active"
+    cap = 1536 << 20
+    node.inspect.side_effect = [dict(payload=dict(kata=dict(limit=cap))),
+                                BridgeError("placement_verification_failed", "drift")]
+    actor = server.Actor(node, Mock(), "r")
+    actor.uid, actor.activation = "uid", "active"
+    actor.action = Mock(return_value={})
+    actor.guest.verify = Mock(return_value={})
+    actor.info(10)
+    actor.guest.verify.assert_called_once_with(10, node.b, cap)
+    assert actor.verified
+    with pytest.raises(BridgeError, match="drift"):
+        actor.info(20)
+    assert not actor.verified and node.inspect.call_count == 2

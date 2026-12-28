@@ -19,7 +19,7 @@ import yaml
 from kuasar_e2b.protocol import BridgeError, PROTOCOL_VERSION, failure, parse_deadline, success
 
 from .guest import Guest, check, remaining
-from .observer import Observer, binding, run, verify
+from .observer import KataStats, Observer, binding, run, verify
 
 
 class Actor:
@@ -82,10 +82,15 @@ class Actor:
         first = not self.verified
         self.verified = False
         verify(self.node.activation(self.action(end, "get")) == self.activation, "activation changed")
+        observed = None
         if first:
-            proof = self.guest.verify(end, self.node.b)
+            limit = None
+            if self.node.kata:
+                observed = self.node.inspect(end, self.uid)
+                limit = observed["payload"]["kata"]["limit"]
+            proof = self.guest.verify(end, self.node.b, limit)
             self.event("guest", uid=self.uid, **proof)
-        result = dict(**self.handle(), **self.node.inspect(end, self.uid))
+        result = dict(**self.handle(), **(observed or self.node.inspect(end, self.uid)))
         self.event("placement", uid=self.uid, **result)
         self.verified = True
         return result
@@ -151,13 +156,13 @@ class Actor:
 
 
 class Bridge:
-    def __init__(self, provider, state, audit_mix=False):
+    def __init__(self, provider, state, audit_mix=False, kata=None):
         self.audit_mix = audit_mix
         self.guard = threading.Lock()
         self.state = state
         self.keys, self.sessions = {}, {}
         self.binding = binding(provider)
-        self.node = Observer(provider, time.monotonic() + 60)
+        self.node = Observer(provider, time.monotonic() + 60, kata)
         self.event("version", **self.node.version)
 
     def event(self, op, **data):
@@ -324,6 +329,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--experiment", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--kata-stats", type=Path, help="trusted local Kata StatsContainer observer")
+    parser.add_argument("--kata-stats-sha256", help="pinned SHA-256 of --kata-stats")
     parser.add_argument("--audit-mix-files", action="store_true",
                         help="record WL-MIX file sizes just before deletion")
     args = parser.parse_args()
@@ -335,7 +342,10 @@ def main():
     check(path.is_absolute() and parent.st_uid == os.geteuid() and not parent.st_mode & 0o077,
           "use an owner-only socket directory")
     args.state.mkdir(mode=0o700)
-    bridge = Bridge(provider, args.state, args.audit_mix_files)
+    kata = None
+    if args.kata_stats is not None or args.kata_stats_sha256 is not None:
+        kata = KataStats(args.kata_stats, args.kata_stats_sha256)
+    bridge = Bridge(provider, args.state, args.audit_mix_files, kata)
     with Server(str(path), Handler) as server:
         server.bridge = bridge
         os.chmod(path, 0o600)

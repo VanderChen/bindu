@@ -142,7 +142,7 @@ class Guest:
         self.live()
         return dict(result, duration_ms=(time.monotonic() - start) * 1000)
 
-    def verify(self, end, binding):
+    def verify(self, end, binding, kata_limit=None):
         def read(*args):
             result = self.execute(list(args), end)
             check(not result["exit_code"] and not result["truncated"], "guest verification failed")
@@ -164,9 +164,12 @@ class Guest:
         limits = dict(line.split() for line in read("sh", "-ec", script, "--", *paths).splitlines())
         cap = binding.get("container_mib", 0) << 20
         if cap:
-            # The root of a unified hierarchy may lack memory.max.
-            check(paths and paths[0] in limits and set(paths[:-1]) <= limits.keys()
-                  and min((int(v) for v in limits.values() if v != "max"), default=0) == cap,
+            # A visible controller must always agree, including ancestor
+            # limits. The root of a unified hierarchy may lack memory.max.
+            visible = (paths and paths[0] in limits and set(paths[:-1]) <= limits.keys()
+                       and min((int(v) for v in limits.values() if v != "max"), default=0) == cap)
+            hidden = groups == ["0::/"] and not limits and kata_limit == cap
+            check((kata_limit is None or kata_limit == cap) and (visible if controllers else hidden),
                   "guest memory limit mismatch", "template_binding_missing")
         return dict(agent_sha256=digest, guest_kernel=read("uname", "-r"), cpus=cpus,
                     mount=work, available_bytes=int(block) * int(free),

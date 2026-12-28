@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 from .guest import check, remaining
@@ -21,6 +22,34 @@ def verify(ok, reason):
     check(ok, reason, "placement_verification_failed")
 
 
+class KataStats:
+    """Optional host-side observer for guests whose cgroupfs is hidden."""
+    def __init__(self, path, digest):
+        verify(path and path.is_absolute() and digest and re.fullmatch("[a-f0-9]{64}", digest),
+               "need an absolute Kata stats executable and its SHA-256")
+        self.path, self.digest = path, digest
+
+    def read(self, end, uid, pid, cap):
+        # Execute the same file descriptor we hashed. The host operator
+        # supplies both arguments at bridge startup, never via RPC or YAML.
+        with self.path.open("rb") as f:
+            fd = f.fileno()
+            st = os.fstat(fd)
+            verify(stat.S_ISREG(st.st_mode) and st.st_uid in (0, os.geteuid())
+                   and not st.st_mode & 0o022 and st.st_mode & 0o100 and
+                   hashlib.file_digest(f, "sha256").hexdigest() == self.digest,
+                   "untrusted Kata stats executable")
+            p = subprocess.run([f"/proc/self/fd/{fd}", str(pid), uid], pass_fds=(fd,),
+                               timeout=min(6, remaining(end)), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        verify(p.returncode == 0, "Kata container stats failed")
+        s = json.loads(p.stdout)
+        verify(s["actor_uid"] == uid and s["pid"] == str(pid) and s["container"] == "c_guest"
+               and all(type(s[k]) is int and s[k] >= 0 for k in ("current", "limit", "peak", "failcnt"))
+               and s["current"] > 0 and (not cap or s["limit"] == cap), "wrong Kata container or limit")
+        return {k: s[k] for k in ("actor_uid", "pid", "container", "current", "limit", "peak", "failcnt")}
+
+
 def binding(provider):
     b = provider["substrate"]
     keys = ("atespace", "worker_pool", "worker_pod_uid", "node_id", "template_id", "template_uid",
@@ -31,8 +60,11 @@ def binding(provider):
 
 
 class Observer:
-    def __init__(self, provider, end):
+    def __init__(self, provider, end, kata=None):
         b = self.b = provider["substrate"]
+        self.kata = kata
+        verify(kata is None or b.get("container_mib", 0) > 0,
+               "Kata observer requires an explicit container limit")
         self.space = b["atespace"]
         self.ref = dict(name=b["template_id"], atespace=self.space)
         self.pod, self.container = self.worker(end)
@@ -64,6 +96,8 @@ class Observer:
             guest_protocol="ateenv.v1alpha", binding_sha256=binding(provider),
             worker_pod_uid=b["worker_pod_uid"], worker_image=b["worker_image"],
             guest_image=b["guest_image"], vmm_sha256=b["vmm_sha256"], golden_snapshot=self.golden))
+        if self.kata:
+            self.version["components"]["kata_stats_sha256"] = self.kata.digest
 
     def kube(self, end, *args):
         return json.loads(run(end, "kubectl", "-n", self.space, "get", *args, "-o", "json"))
@@ -95,7 +129,7 @@ class Observer:
               t["snapshotConfig"]["preferredFidelity"] == "SNAPSHOT_FIDELITY_MEMORY" and
               t["resources"]["limits"] == dict(cpuMillicores=str(b["cpu_milli"]),
                                                memoryBytes=str(b["memory_mib"] << 20)) and
-              box["image"] == b["guest_image"] and
+              box["image"] == b["guest_image"] and (not self.kata or box["name"] == "guest") and
               box.get("resources", {}) == ({"limits": {"memoryBytes": str(cap)}} if cap else {}) and
               box["volumeMounts"] == [{"name": "work", "mountPath": "/tmp"}] and
               t["volumes"] == [{"name": "work", "durableDir": {}}],
@@ -160,5 +194,7 @@ class Observer:
                      memory_bytes=info["memory_actual_size"], memory_high=(cg / "memory.high").read_text().strip(),
                      memory_max=(cg / "memory.max").read_text().strip())
         verify(proof["memory_high"] == str(self.memory_high), "Worker memory protection mismatch")
+        if self.kata:
+            proof["kata"] = self.kata.read(end, uid, pid, b["container_mib"] << 20)
         return dict(node_id=b["node_id"], pid=[pid], tids=[tid], cgroup_path=group, observer_trusted=True,
                     cpu_milli=b["cpu_milli"], vcpu_count=n, memory_mib=b["memory_mib"], payload=proof)
