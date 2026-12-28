@@ -30,6 +30,7 @@ class Actor:
         self.guest = Guest(node.space, self.name)
         self.uid = self.activation = None
         self.paused = self.verified = self.deleted = False
+        self.uncertain = self.delivered = False
         self.attempts = set()
 
     def identity(self, actor):
@@ -55,6 +56,7 @@ class Actor:
         snapshot = max(status["snapshots"], key=lambda x: int(x["generation"]))
         verify(snapshot["actorTemplateUid"] == self.node.b["template_uid"]
                and snapshot["owner"] == "SNAPSHOT_OWNER_" + owner
+               and (owner != "TAG" or snapshot["uuid"] == self.node.golden)
                and snapshot["fidelity"] == "SNAPSHOT_FIDELITY_MEMORY"
                and snapshot["sandboxRuntime"] == self.node.runtime
                and snapshot["durableSnapshot"]["state"] == "SNAPSHOT_STORAGE_STATE_COMPLETED",
@@ -77,26 +79,30 @@ class Actor:
         return self.handle()
 
     def info(self, end):
+        first = not self.verified
+        self.verified = False
         verify(self.node.activation(self.action(end, "get")) == self.activation, "activation changed")
-        if not self.verified:
+        if first:
             proof = self.guest.verify(end, self.node.b)
             self.event("guest", uid=self.uid, **proof)
-            self.verified = True
         result = dict(**self.handle(), **self.node.inspect(end, self.uid))
         self.event("placement", uid=self.uid, **result)
+        self.verified = True
         return result
 
     def execute(self, end, params):
         key, argv = params.get("idempotency_key"), params["command"]
         is_workload = argv[:4] == ["sandbox-bench-agent", "agent", "workloads", "run"]
         if is_workload:
-            check(self.verified and key and key not in self.attempts,
+            check(self.verified and not self.uncertain and key and key not in self.attempts,
                   "unverified or duplicate workload request", "admission_denied")
             self.attempts.add(key)
         start = time.monotonic_ns()
         try:
             result = self.guest.execute(argv, end)
         except Exception:
+            if is_workload:
+                self.uncertain = True
             self.event("exec_error", uid=self.uid, workload=bool(is_workload),
                        task_id=key if is_workload else None, start_ns=start)
             raise
@@ -126,9 +132,27 @@ class Actor:
         self.event("absent", uid=self.uid, name=self.name)
         return dict(sandbox_id=self.uid, deleted=True)
 
+    def audit_files(self, end):
+        # Called only after the scoring barrier, on an explicit delete.
+        # Never delay cleanup after a command with unknown terminal state.
+        if not self.attempts or self.uncertain or not self.verified or self.paused:
+            return
+        paths = ["/tmp/sandbox-bench-agent/" + re.sub("[^a-zA-Z0-9_-]", "_", key) + f"/{part}/{part}.bin"
+                 for key in sorted(self.attempts) for part in ("data", "persistence")]
+        try:
+            r = self.guest.execute(["stat", "-c", "%s %n", *paths], min(end, time.monotonic() + 5))
+            check(not r["exit_code"] and not r["truncated"], "stat failed")
+            sizes = {path: int(size) for size, path in (line.split() for line in r["stdout"].splitlines())}
+            check(len(sizes) == len(paths) and sizes.keys() == set(paths), "missing files")
+        except Exception:
+            self.event("audit_failed", uid=self.uid)
+        else:
+            self.event("retained", uid=self.uid, files=sizes)
+
 
 class Bridge:
-    def __init__(self, provider, state):
+    def __init__(self, provider, state, audit_mix=False):
+        self.audit_mix = audit_mix
         self.guard = threading.Lock()
         self.state = state
         self.keys, self.sessions = {}, {}
@@ -155,7 +179,7 @@ class Bridge:
         with actor.lock:
             remaining(end)
             if not fresh:
-                check(actor.request == req and actor.activation and not actor.deleted and not actor.paused,
+                check(actor.request == req and actor.delivered and not actor.deleted and not actor.paused,
                       "create intent cannot be replayed", "admission_denied")
                 return actor.handle()
             self.event("intent", request_id=req, name=actor.name,
@@ -165,14 +189,25 @@ class Bridge:
                 status = actor.action(end, "create", "--template", self.node.ref["name"])
                 actor.suspended(status, "TAG")
                 handle = actor.resume(end)
+                remaining(end)
                 with self.guard:
                     check(actor.uid not in self.sessions, "duplicate Actor UID")
                     self.sessions[actor.uid] = actor
-                return handle
+                return dict(handle, new=True)
             except Exception:
                 self.event("failed_create", name=actor.name, uid=actor.uid)
                 actor.delete(time.monotonic() + 60)
                 raise
+
+    def delivery(self, uid, delivered):
+        with self.guard:
+            actor = self.sessions[uid]
+        with actor.lock:
+            if delivered:
+                actor.delivered = True
+            elif not actor.delivered and not actor.deleted:
+                self.event("lost_create", name=actor.name, uid=actor.uid)
+                actor.delete(time.monotonic() + 75)
 
     def dispatch(self, method, params):
         check(params["protocol_version"] == PROTOCOL_VERSION, "bridge version mismatch")
@@ -191,6 +226,8 @@ class Bridge:
             if method == "kill":
                 if actor.deleted:
                     return dict(sandbox_id=actor.uid, deleted=True)
+                if self.audit_mix:
+                    actor.audit_files(end)
                 return actor.delete(end)
             check(not actor.deleted, "deleted Actor", "placement_route_missing")
             if method == "connect_resume":
@@ -245,10 +282,16 @@ class Handler(socketserver.StreamRequestHandler):
             reply = failure(rid, BridgeError("platform_error", type(exc).__name__))
         if "error" in reply:
             self.server.bridge.event("rpc_error", method=method, **reply["error"]["data"])
+        created = reply.get("result", {}) if method == "create" else {}
+        delivered = False
         try:
             self.wfile.write(json.dumps(reply, allow_nan=False).encode() + b"\n")
+            delivered = True
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.server.bridge.event("client_gone", method=method)
+        finally:
+            if created.get("new"):
+                self.server.bridge.delivery(created["sandbox_id"], delivered)
 
 
 class Server(socketserver.ThreadingUnixStreamServer):
@@ -256,21 +299,36 @@ class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = False
 
 
+def select_provider(p):
+    providers = p["providers"]
+    name = p.get("default_provider")
+    if not name:
+        if "kuasar" in providers:
+            name = "kuasar"
+        elif len(providers) == 1:
+            name = next(iter(providers))
+    check(name in providers, "missing default provider")
+    provider = providers[name]
+    check(provider["enabled"] and provider["type"] == "substrate", "inactive provider")
+    return provider
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--experiment", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--audit-mix-files", action="store_true",
+                        help="record WL-MIX file sizes just before deletion")
     args = parser.parse_args()
     os.umask(0o077)
     p = yaml.safe_load(args.experiment.read_text())["sandbox_platform"]
-    provider = p["providers"][p["default_provider"]]
-    check(provider["enabled"] and provider["type"] == "substrate", "inactive provider")
+    provider = select_provider(p)
     path = Path(provider["substrate"]["bridge_uds"])
     parent = path.parent.stat()
     check(path.is_absolute() and parent.st_uid == os.geteuid() and not parent.st_mode & 0o077,
           "use an owner-only socket directory")
     args.state.mkdir(mode=0o700)
-    bridge = Bridge(provider, args.state)
+    bridge = Bridge(provider, args.state, args.audit_mix_files)
     with Server(str(path), Handler) as server:
         server.bridge = bridge
         os.chmod(path, 0o600)

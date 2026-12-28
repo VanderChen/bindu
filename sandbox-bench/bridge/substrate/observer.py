@@ -49,11 +49,21 @@ class Observer:
         self.epoch = st["registeredEpoch"]
         vm, = [c for c in st["sandboxClasses"] if c["sandboxClass"] == "microvm"]
         self.runtime = dict(sandboxClass="microvm", version=vm["defaultRuntime"]["version"])
+        overhead = vm["defaultRuntime"]["actorOverhead"]
+        self.memory_high = ((b["memory_mib"] << 20) + int(overhead["memoryBytes"]) +
+                            int(overhead["memoryBytesPerGib"]) * b["memory_mib"] // 1024)
         self.template(end)
+        tags = self.ate(end, "get", "tag")
+        tag, = [t for t in tags["tags"] if t["metadata"]["name"] == b["template_uid"]]
+        self.golden = tag["status"]["snapshot"]["uuid"]
+        verify(self.golden and tag["status"]["actorTemplateUid"] == b["template_uid"]
+               and tag["metadata"]["atespace"] == self.space and
+               tag["status"]["snapshot"]["fidelity"] == "SNAPSHOT_FIDELITY_MEMORY",
+               "wrong golden snapshot")
         self.version = dict(release=release, version=release, sdk_version="", components=dict(
             guest_protocol="ateenv.v1alpha", binding_sha256=binding(provider),
             worker_pod_uid=b["worker_pod_uid"], worker_image=b["worker_image"],
-            guest_image=b["guest_image"], vmm_sha256=b["vmm_sha256"]))
+            guest_image=b["guest_image"], vmm_sha256=b["vmm_sha256"], golden_snapshot=self.golden))
 
     def kube(self, end, *args):
         return json.loads(run(end, "kubectl", "-n", self.space, "get", *args, "-o", "json"))
@@ -149,5 +159,6 @@ class Observer:
                      kvm_fd=fd, vcpu_fds=sorted(vcpus), cpu_max=[cpu, period], cpus=cpus,
                      memory_bytes=info["memory_actual_size"], memory_high=(cg / "memory.high").read_text().strip(),
                      memory_max=(cg / "memory.max").read_text().strip())
+        verify(proof["memory_high"] == str(self.memory_high), "Worker memory protection mismatch")
         return dict(node_id=b["node_id"], pid=[pid], tids=[tid], cgroup_path=group, observer_trusted=True,
                     cpu_milli=b["cpu_milli"], vcpu_count=n, memory_mib=b["memory_mib"], payload=proof)

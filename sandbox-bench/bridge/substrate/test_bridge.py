@@ -1,6 +1,7 @@
 """Tests with the same generated guest.proto classes used by the live bridge."""
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+import threading
 import time
 from unittest.mock import Mock
 
@@ -115,7 +116,7 @@ def test_ownership_and_delete(monkeypatch):
 
 
 def test_snapshot_validation():
-    node = SimpleNamespace(space="bench", b={"template_uid": "template"}, runtime={"test": True})
+    node = SimpleNamespace(space="bench", b={"template_uid": "template"}, runtime={"test": True}, golden="id")
     actor = server.Actor(node, Mock(), "req")
     snapshot = dict(owner="SNAPSHOT_OWNER_TAG", actorTemplateUid="template",
                     fidelity="SNAPSHOT_FIDELITY_MEMORY", sandboxRuntime=node.runtime,
@@ -123,7 +124,7 @@ def test_snapshot_validation():
     status = dict(state="ACTOR_STATE_SUSPENDED", snapshots=[snapshot])
     actor.suspended(status, "TAG")
     assert actor.paused
-    for field in ["owner", "actorTemplateUid", "fidelity", "sandboxRuntime"]:
+    for field in ["owner", "actorTemplateUid", "fidelity", "sandboxRuntime", "uuid"]:
         with pytest.raises(BridgeError):
             actor.suspended(dict(status, snapshots=[snapshot, dict(snapshot, generation=2, **{field: "x"})]), "TAG")
 
@@ -158,4 +159,60 @@ def test_uncertain_workload_is_not_retried():
         actor.execute(1, params)
     with pytest.raises(BridgeError):
         actor.execute(2, params)
+    with pytest.raises(BridgeError):
+        actor.execute(3, dict(params, idempotency_key="other"))
+    actor.audit_files(4)
     actor.guest.execute.assert_called_once()
+
+
+def test_alias(provider):
+    assert server.select_provider(dict(providers={"only": provider})) is provider
+    with pytest.raises(BridgeError):
+        server.select_provider(dict(providers={"one": provider, "two": provider}))
+
+
+def test_no_execution_after_placement_loss():
+    node = Mock()
+    node.activation.return_value = "a"
+    node.inspect.side_effect = BridgeError("placement_verification_failed", "KVM missing")
+    actor = server.Actor(node, Mock(), "r")
+    actor.activation, actor.verified = "a", True
+    actor.action = Mock(return_value={})
+    actor.guest = Mock()
+    with pytest.raises(BridgeError):
+        actor.info(1)
+    with pytest.raises(BridgeError):
+        actor.execute(2, dict(command=["sandbox-bench-agent", "agent", "workloads", "run"], idempotency_key="t"))
+    actor.guest.execute.assert_not_called()
+
+
+def test_lost_create_and_shutdown_join_the_actor_lock(provider, tmp_path, monkeypatch):
+    node = SimpleNamespace(space="bench", version={}, ate=Mock(return_value={}))
+    monkeypatch.setattr(server, "Observer", lambda *_: node)
+    bridge = server.Bridge(provider, tmp_path)
+    actor = server.Actor(node, bridge.event, "r")
+    actor.uid = "u"
+    bridge.keys["key"] = bridge.sessions["u"] = actor
+    with actor.lock:
+        lost = threading.Thread(target=bridge.delivery, args=("u", False))
+        close = threading.Thread(target=bridge.close)
+        lost.start()
+        close.start()
+        node.ate.assert_not_called()
+    lost.join(5)
+    close.join(5)
+    assert not lost.is_alive() and not close.is_alive() and actor.deleted
+    node.ate.assert_called_once()
+
+
+def test_retention_after_work_only():
+    event = Mock()
+    actor = server.Actor(SimpleNamespace(space="bench"), event, "r")
+    actor.attempts.add("task")
+    actor.verified = True
+    actor.guest.execute = Mock(return_value=dict(exit_code=0, truncated=False, stdout=(
+        "134217728 /tmp/sandbox-bench-agent/task/data/data.bin\n"
+        "33554432 /tmp/sandbox-bench-agent/task/persistence/persistence.bin\n")))
+    actor.audit_files(time.monotonic() + 10)
+    assert event.call_args.args == ("retained",)
+    assert sum(event.call_args.kwargs["files"].values()) == 160 << 20

@@ -48,3 +48,6 @@ the guest build and local VMM before warmup, then validates sandbox identity,
 activation, KVM and shape around scoring. Command timeouts cover both RPCs,
 and stdout and stderr are each limited to 256 KiB. NUMA overrides, remote
 placement, active neighbors in the matrix and pressure beyond L0 are unsupported.
+For WL-MIX storage audits, pass `--audit-mix-files` to the bridge. It records
+file sizes after scoring, before deletion. Check every expected file in the
+event log separately. A failed audit does not suppress cleanup.
