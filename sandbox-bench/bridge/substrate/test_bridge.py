@@ -217,3 +217,22 @@ def test_retention_after_work_only():
     actor.audit_files(time.monotonic() + 10)
     assert event.call_args.args == ("retained",)
     assert sum(event.call_args.kwargs["files"].values()) == 160 << 20
+
+
+def test_evidence_io_failure_cannot_prevent_cleanup(provider, tmp_path, monkeypatch):
+    node = SimpleNamespace(space="bench", ref={"name": "mix"}, version={})
+    monkeypatch.setattr(server, "Observer", lambda *_: node)
+    bridge = server.Bridge(provider, tmp_path, audit_mix=True)
+    actor = server.Actor(node, bridge.event, "req")
+    bridge.sessions["u"] = actor
+    actor.audit_files = Mock(side_effect=OSError())
+    actor.delete = Mock()
+    with pytest.raises(OSError):
+        bridge.dispatch("kill", dict(protocol_version=server.PROTOCOL_VERSION, sandbox_id="u",
+                        placement_domain_id=bridge.binding, template_id="mix",
+                        deadline=(datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()))
+    actor.delete.assert_called_once()
+    bridge.event = Mock(side_effect=OSError())
+    with pytest.raises(OSError):
+        bridge.delivery("u", False)
+    assert actor.delete.call_count == 2

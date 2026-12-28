@@ -195,8 +195,10 @@ class Bridge:
                     self.sessions[actor.uid] = actor
                 return dict(handle, new=True)
             except Exception:
-                self.event("failed_create", name=actor.name, uid=actor.uid)
-                actor.delete(time.monotonic() + 60)
+                try:
+                    self.event("failed_create", name=actor.name, uid=actor.uid)
+                finally:
+                    actor.delete(time.monotonic() + 60)
                 raise
 
     def delivery(self, uid, delivered):
@@ -206,8 +208,10 @@ class Bridge:
             if delivered:
                 actor.delivered = True
             elif not actor.delivered and not actor.deleted:
-                self.event("lost_create", name=actor.name, uid=actor.uid)
-                actor.delete(time.monotonic() + 75)
+                try:
+                    self.event("lost_create", name=actor.name, uid=actor.uid)
+                finally:
+                    actor.delete(time.monotonic() + 75)
 
     def dispatch(self, method, params):
         check(params["protocol_version"] == PROTOCOL_VERSION, "bridge version mismatch")
@@ -226,9 +230,12 @@ class Bridge:
             if method == "kill":
                 if actor.deleted:
                     return dict(sandbox_id=actor.uid, deleted=True)
-                if self.audit_mix:
-                    actor.audit_files(end)
-                return actor.delete(end)
+                try:
+                    if self.audit_mix:
+                        actor.audit_files(end)
+                finally:
+                    deleted = actor.delete(end)
+                return deleted
             check(not actor.deleted, "deleted Actor", "placement_route_missing")
             if method == "connect_resume":
                 return actor.resume(end)
