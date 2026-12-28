@@ -173,6 +173,7 @@ def test_alias(provider):
 
 def test_no_execution_after_placement_loss():
     node = Mock()
+    node.ref = {"name": "mix"}
     node.activation.return_value = "a"
     node.inspect.side_effect = BridgeError("placement_verification_failed", "KVM missing")
     actor = server.Actor(node, Mock(), "r")
