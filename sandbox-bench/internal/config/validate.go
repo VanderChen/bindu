@@ -80,6 +80,14 @@ func (c *Experiment) Validate() error {
 	if p.CubeSandbox != nil && p.Type != "cubesandbox" {
 		return errors.New("sandbox_platform: cubesandbox settings on another provider")
 	}
+	if p.Substrate != nil && p.Type != "substrate" {
+		return errors.New("sandbox_platform: substrate settings on another provider")
+	}
+	if p.Type == "substrate" {
+		if err := c.validateSubstrate(p); err != nil {
+			return err
+		}
+	}
 	if p.Type == "cubesandbox" {
 		if err := c.validateCube(p); err != nil {
 			return err
@@ -127,7 +135,7 @@ func (c *Experiment) ValidateProvider() error {
 			return fmt.Errorf("sandbox_platform.default_provider: provider %q is disabled", c.SandboxPlatform.DefaultProvider)
 		}
 		switch p.Type {
-		case "kuasar_sandbox", "cubesandbox", "fake":
+		case "kuasar_sandbox", "cubesandbox", "substrate", "fake":
 		default:
 			return fmt.Errorf("sandbox_platform.default_provider: unknown provider type %q", p.Type)
 		}

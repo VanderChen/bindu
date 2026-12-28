@@ -63,7 +63,7 @@ func Parse(data []byte) (*Experiment, error) {
 	cfg.ResolvedProvider = cfg.ResolvedProviderType()
 	// Preserve legacy defaults for existing experiments. Explicit arrival modes
 	// are never silently rewritten.
-	if cfg.ResolvedProvider == "cubesandbox" {
+	if cfg.ResolvedProvider == "cubesandbox" || cfg.ResolvedProvider == "substrate" {
 		var specified struct {
 			Execution struct {
 				Arrival *string `yaml:"arrival"`

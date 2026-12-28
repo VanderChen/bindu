@@ -39,6 +39,7 @@ type CubeSandboxConfig struct {
 
 type ProviderConfig struct {
 	CubeSandbox      *CubeSandboxConfig  `yaml:"cubesandbox,omitempty" json:"cubesandbox,omitempty"`
+	Substrate        *SubstrateConfig    `yaml:"substrate,omitempty" json:"substrate,omitempty"`
 	Type             string              `yaml:"type" json:"type"`
 	Enabled          bool                `yaml:"enabled" json:"enabled"`
 	AggregateRelease string              `yaml:"aggregate_release,omitempty" json:"aggregate_release,omitempty"`

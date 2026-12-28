@@ -13,6 +13,7 @@ import (
 	"sandbox-bench/internal/platform/e2b"
 	"sandbox-bench/internal/platform/fake"
 	"sandbox-bench/internal/platform/kuasar"
+	"sandbox-bench/internal/platform/substrate"
 )
 
 type Options struct {
@@ -54,6 +55,15 @@ func Registry(options Options) *platform.Registry {
 			return nil, fmt.Errorf("missing cubesandbox settings or SDK bridge")
 		}
 		return cubesandbox.New(p, e2b.NewUDSBridge(p.E2B.BridgeUDS)), nil
+	})
+	register(substrate.Name, func(p config.ProviderConfig) (platform.SandboxPlatform, error) {
+		if options.Offline {
+			return substrate.New(p, nil), nil
+		}
+		if p.Substrate == nil || p.Substrate.BridgeUDS == "" {
+			return nil, fmt.Errorf("missing substrate settings or bridge socket")
+		}
+		return substrate.New(p, e2b.NewUDSBridge(p.Substrate.BridgeUDS)), nil
 	})
 	return r
 }
